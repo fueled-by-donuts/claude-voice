@@ -153,23 +153,41 @@ struct DragArea: NSViewRepresentable {
     func updateNSView(_: NSView, context: Context) {}
 }
 
+/// Whether this copy of the voice animation is on screen. The island keeps its closed and
+/// open rows both in the tree (they cross-fade), and the pill's window may be hidden; a copy
+/// that can't be seen must not tick, or every frame recomposites the window for nothing.
+private struct AnimateKey: EnvironmentKey { static let defaultValue = true }
+extension EnvironmentValues {
+    var animateVoice: Bool {
+        get { self[AnimateKey.self] }
+        set { self[AnimateKey.self] = newValue }
+    }
+}
+
+/// Frame rate for the voice animation. The loudness track is sampled 30 times a second, so
+/// drawing faster than that only interpolates and costs WindowServer time.
+let voiceFPS = 30.0
+
 struct Bars: View {
     @ObservedObject var store: Store
+    @Environment(\.animateVoice) private var visible
     // Middle bars swing most; each bar trails the one before it by a frame, so the row ripples.
-    private let weights = [0.55, 0.8, 1.0, 0.8, 0.55]
+    private static let weights = [0.55, 0.8, 1.0, 0.8, 0.55]
 
     var body: some View {
-        let active = store.speaking
-        TimelineView(.animation(minimumInterval: 1 / 60, paused: !active)) { tl in
-            HStack(alignment: .center, spacing: 3) {
-                ForEach(0..<weights.count, id: \.self) { i in
-                    Capsule()
-                        .frame(width: 3, height: height(i, tl.date, active))
+        let active = store.speaking && visible
+        // One Canvas draws all five bars: a single layer to update per frame instead of five views.
+        TimelineView(.animation(minimumInterval: 1 / voiceFPS, paused: !active)) { tl in
+            Canvas { ctx, size in
+                let w = 3.0, gap = 3.0
+                for i in 0..<Self.weights.count {
+                    let h = height(i, tl.date, active)
+                    let r = CGRect(x: Double(i) * (w + gap), y: (size.height - h) / 2, width: w, height: h)
+                    ctx.fill(Capsule().path(in: r), with: .foreground)
                 }
             }
             .frame(width: 27, height: 22)
         }
-        .animation(.smooth(duration: 0.25), value: active)
     }
 
     private func height(_ i: Int, _ date: Date, _ active: Bool) -> CGFloat {
@@ -178,7 +196,7 @@ struct Bars: View {
         let level = store.level(at: date, lagFrames: lag)
             // macOS voice: no levels to read, so a calm idle motion.
             ?? (0.35 + 0.25 * sin(date.timeIntervalSinceReferenceDate * 4 + Double(i) * 0.9))
-        return 4 + 18 * CGFloat(level * weights[i])
+        return 4 + 18 * CGFloat(level * Self.weights[i])
     }
 }
 
@@ -230,9 +248,11 @@ struct Swirl: View {
                                    Color(red: 0.75, green: 0.35, blue: 1.0),
                                    Color(red: 0.25, green: 0.45, blue: 1.0)]
 
+    @Environment(\.animateVoice) private var visible
+
     var body: some View {
         let active = store.speaking && !store.muted
-        TimelineView(.animation(minimumInterval: 1 / 60, paused: !active)) { tl in
+        TimelineView(.animation(minimumInterval: 1 / voiceFPS, paused: !(active && visible))) { tl in
             let t = tl.date.timeIntervalSinceReferenceDate
             let level = active ? (store.level(at: tl.date) ?? (0.45 + 0.2 * sin(t * 3.1))) : 0.12
             ZStack {
@@ -281,6 +301,7 @@ struct IconButton: View {
 
 struct Panel: View {
     @ObservedObject var store: Store
+    @AppStorage("showPanel") private var shown = true
 
     var body: some View {
         HStack(spacing: 2) {
@@ -290,6 +311,7 @@ struct Panel: View {
                 .padding(.trailing, 4)
             ControlsRow(store: store)
         }
+        .environment(\.animateVoice, shown)
         .padding(.leading, 0)
         .padding(.trailing, 10)
         .padding(.vertical, 7)
@@ -522,6 +544,7 @@ struct NotchView: View {
                 .padding(.horizontal, 10)
                 .frame(height: notch.geo.height)
                 .opacity(open || !peek ? 0 : 1)
+                .environment(\.animateVoice, !open && peek)
 
                 // Open: the full controls under the notch.
                 HStack(spacing: 10) {
@@ -531,6 +554,7 @@ struct NotchView: View {
                 .padding(.horizontal, 16)
                 .padding(.top, notch.geo.height + 6)
                 .opacity(open ? 1 : 0)
+                .environment(\.animateVoice, open)
                 .animation(open ? .easeOut(duration: 0.2).delay(0.12) : .easeOut(duration: 0.1), value: open)
             }
             .frame(width: body.width, height: body.height, alignment: .top)
