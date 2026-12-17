@@ -26,7 +26,8 @@ class Base(unittest.TestCase):
         d = self.dir
         for name, path in dict(MUTE="tts-off", LOCK="tts.lock", ORIGIN="tts-origin.json",
                                LAST_DIR="cache", VOICE_FILE="tts-voice", STOPPED="tts-stopped-at",
-                               PLAYERS="players").items():
+                               PLAYERS="players", USER_VOICES="my-voices.json",
+                               DEFAULT_VOICES="default-voices.json").items():
             setattr(hook, name, os.path.join(d, path))
         hook.player_cmd = lambda path: ["/bin/sleep", LONG]
         hook.say_cmd = lambda: ["/bin/sh", "-c", f"cat >/dev/null; exec /bin/sleep {LONG}"]
@@ -202,6 +203,21 @@ class Muted(Base):
         self.assertEqual(info["kind"], "request")
         self.assertEqual(info["title"], "Bedtime story")
         self.assertIn("mutedAttempt", info)
+
+
+class VoiceList(Base):
+    def write(self, path, voices):
+        with open(path, "w") as f:
+            json.dump(voices, f)
+
+    def test_your_own_voice_list_replaces_the_default(self):
+        self.write(hook.DEFAULT_VOICES, [{"id": "a", "name": "Default"}])
+        self.write(hook.USER_VOICES, [{"id": "a", "name": "Mine"}])
+        self.assertEqual(hook.voice_info("a")["name"], "Mine")
+
+    def test_without_your_own_list_the_default_is_used(self):
+        self.write(hook.DEFAULT_VOICES, [{"id": "a", "name": "Default"}])
+        self.assertEqual(hook.voice_info("a")["name"], "Default")
 
 
 class ProjectLabel(Base):

@@ -2,7 +2,7 @@
 // Talks to the hook only through files in ~/.claude:
 //   tts-off          exists = muted
 //   tts-voice        ElevenLabs voice id, or "say" for the macOS voice
-//   hooks/tts-voices.json  the voice list, shared with the hook
+//   tts-voices.json        your voice list, shared with the hook; if absent, hooks/tts-voices.json (the default)
 //   tts-cache/last.json    the last reply, which Replay plays again (speak-reply.py --replay)
 //   tts-origin.json  written by the hook: {"link": "t3code://…", "project": "…", "speaking": bool,
 //                    "levels": [0..1], "levelHz": 30, "started": unix time}  (levels only for ElevenLabs audio)
@@ -24,9 +24,10 @@ struct Voice: Identifiable, Hashable, Decodable {
     var label: String { "\(name) · \(kind)" }
 }
 
-// Read once at launch; edit hooks/tts-voices.json and restart the app to change it.
+// Read once at launch; edit ~/.claude/tts-voices.json and restart the app to change it.
 let voices: [Voice] = {
-    let url = URL(fileURLWithPath: home + "/hooks/tts-voices.json")
+    let mine = home + "/tts-voices.json"
+    let url = URL(fileURLWithPath: FileManager.default.fileExists(atPath: mine) ? mine : home + "/hooks/tts-voices.json")
     let list = (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode([Voice].self, from: $0) } ?? []
     return list.isEmpty ? [Voice(id: "say", name: "Mac voice", kind: "Offline")] : list
 }()

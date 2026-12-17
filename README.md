@@ -61,7 +61,7 @@ The key only needs the Text to Speech permission. Replies use the `eleven_flash_
 | Hear the chosen voice | Pick it in the voice menu, or `speak-reply.py --preview` |
 | See what would be spoken | `speak-reply.py --print < payload.json` |
 
-Voices are listed in `hook/tts-voices.json`. Restart the app after editing it:
+The default voices are ElevenLabs' stock voices, listed in `hook/tts-voices.json`. To use your own, copy that file to `~/.claude/tts-voices.json` and edit it there; it replaces the default and stays out of the repo. Each entry is `{"id", "name", "kind"}`, plus an optional `"greeting"` the voice says first in its preview. Restart the app after editing:
 
 ```sh
 launchctl kickstart -k gui/$(id -u)/com.fueledbydonuts.claude-voice

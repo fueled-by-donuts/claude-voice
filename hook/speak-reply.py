@@ -348,13 +348,19 @@ def replay():
     play(last["text"], last["cwd"], mp3 if os.path.exists(mp3) else None, started, last.get("link"))
 
 
-VOICES_FILE = os.path.join(HOME, "hooks", "tts-voices.json")  # the voice list, shared with the app
+DEFAULT_VOICES = os.path.join(HOME, "hooks", "tts-voices.json")  # the voice list shipped with the repo
+USER_VOICES = os.path.join(HOME, "tts-voices.json")             # your own list, if present, replaces it
+
+
+def voices_file():
+    """The voice list the hook and the app share: yours if you made one, else the default."""
+    return USER_VOICES if os.path.exists(USER_VOICES) else DEFAULT_VOICES
 
 
 def voice_info(voice):
     """The voice's entry in tts-voices.json: name, kind, and an optional greeting in its own language."""
     try:
-        return next((v for v in json.load(open(VOICES_FILE)) if v["id"] == voice), {})
+        return next((v for v in json.load(open(voices_file())) if v["id"] == voice), {})
     except (OSError, ValueError):
         return {}
 
