@@ -75,6 +75,12 @@ launchctl kickstart -k gui/$(id -u)/com.fueledbydonuts.claude-voice
 
 Right-click the island or the pill to switch the voice animation (bars or swirl) and the island's haptic pattern (felt on a Force Touch trackpad).
 
+## Working from an iPad or another device
+
+The hook runs where Claude Code runs, so replies are spoken on the Mac's speakers even when you read them on an iPad or phone connected to that Mac. Mute the Mac while you work elsewhere (`touch ~/.claude/tts-off`), or you'll hear each reply in two places.
+
+The island only exists on macOS. On an iPad, use the read-aloud and dictation settings of the app you reach Claude Code through. Those settings are usually stored separately on each device, so set them again on the iPad. If that app can use an ElevenLabs key saved on the Mac, the iPad needs no key of its own. Library and custom voices need a paid ElevenLabs plan.
+
 ## How it fits together
 
 The hook and the app share only files in `~/.claude`. `speak-reply.py`'s docstring and `app/main.swift`'s header list each one.
