@@ -182,6 +182,46 @@ struct Bars: View {
     }
 }
 
+/// Right-click settings, shared by the pill and the island.
+struct SettingsMenu: View {
+    @AppStorage("visualizer") private var visualizer = "bars"
+    @AppStorage("haptic") private var haptic = 2
+
+    var body: some View {
+        Picker("Voice animation", selection: $visualizer) {
+            Text("Bars").tag("bars")
+            Text("Swirl").tag("swirl")
+        }
+        Menu("Island haptic") {
+            ForEach(Array(App.haptics.enumerated()), id: \.offset) { i, h in
+                Button {
+                    haptic = i
+                    if let p = h.1 { NSHapticFeedbackManager.defaultPerformer.perform(p, performanceTime: .now) }
+                } label: {
+                    if i == haptic { Label(h.0, systemImage: "checkmark") } else { Text(h.0) }
+                }
+            }
+        }
+    }
+}
+
+/// The island's voice animation: level bars (default) or the swirl, picked in the right-click menu.
+struct VoiceVisual: View {
+    @ObservedObject var store: Store
+    let large: Bool
+    @AppStorage("visualizer") private var visualizer = "bars"
+
+    var body: some View {
+        if visualizer == "swirl" {
+            Swirl(store: store, size: large ? 30 : 20)
+        } else {
+            Bars(store: store)
+                .scaleEffect(large ? 1 : 0.75)
+                .foregroundStyle(store.muted ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Color.accentColor))
+        }
+    }
+}
+
 /// A swirling orb, Siri-style: three soft coloured blobs that turn and swell with the voice.
 struct Swirl: View {
     @ObservedObject var store: Store
@@ -255,20 +295,8 @@ struct Panel: View {
         .padding(.vertical, 7)
         .frame(width: 300)
         .background(DragArea())
-        // Right-click: the menu bar icon is hidden on some screens, so the haptic test lives here too.
-        .contextMenu {
-            Menu("Island haptic") {
-                ForEach(Array(App.haptics.enumerated()), id: \.offset) { i, h in
-                    Button {
-                        UserDefaults.standard.set(i, forKey: "haptic")
-                        if let p = h.1 { NSHapticFeedbackManager.defaultPerformer.perform(p, performanceTime: .now) }
-                    } label: {
-                        if i == (UserDefaults.standard.object(forKey: "haptic") as? Int ?? 2) { Label(h.0, systemImage: "checkmark") }
-                        else { Text(h.0) }
-                    }
-                }
-            }
-        }
+        // Right-click: the menu bar icon is hidden on some screens, so settings live here too.
+        .contextMenu { SettingsMenu() }
         .background(.regularMaterial, in: Capsule())
         .overlay(Capsule().strokeBorder(.primary.opacity(0.08)))
         .animation(.spring(duration: 0.3), value: store.speaking)
@@ -279,7 +307,7 @@ struct Panel: View {
 /// Session title, voice picker, stop or replay, mute. Shared by the pill and the notch.
 struct ControlsRow: View {
     @ObservedObject var store: Store
-    var barsAfterTitle = false  // the island shows its swirl between the title and the buttons
+    var barsAfterTitle = false  // the island shows its voice animation between the title and the buttons
     @State private var hoverTitle = false
 
     var heading: String {
@@ -318,7 +346,7 @@ struct ControlsRow: View {
             .help("Go to this session")
 
             if barsAfterTitle {
-                Swirl(store: store, size: 30)
+                VoiceVisual(store: store, large: true)
                     .padding(.horizontal, 4)
             }
 
@@ -488,7 +516,7 @@ struct NotchView: View {
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(.red)
                     } else {
-                        Swirl(store: store, size: 20)
+                        VoiceVisual(store: store, large: false)
                     }
                 }
                 .padding(.horizontal, 10)
@@ -515,6 +543,7 @@ struct NotchView: View {
             .onTapGesture { if !open && peek { onOpen() } }
             .scaleEffect(notch.hover && !open ? 1.07 : 1, anchor: .top)
             .modifier(Shake(animatableData: notch.shakes))
+            .contextMenu { SettingsMenu() }
             // Nothing playing and not open: draw nothing, the real notch is there.
             .opacity(live ? 1 : 0)
         }

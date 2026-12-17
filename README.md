@@ -6,7 +6,7 @@ Hear Claude Code's replies out loud on a Mac, and see what's playing in the notc
 
 - **A Stop hook** (`hook/speak-reply.py`) reads each final reply aloud with ElevenLabs, or the built-in macOS voice if there's no key or no network. Code blocks, tables, links and paths are stripped first; replies are cut at 600 characters.
 - **An app** (`app/`) shows what's playing in a Dynamic Island-style panel around the MacBook notch, plus an optional floating pill and a menu bar item.
-  - While something plays, the island is open: source, voice, a swirling orb that moves with the voice, Stop, Replay, Mute, voice picker, and a link back to the T3 Code thread it came from.
+  - While something plays, the island is open: source, voice, level bars that move with the voice (or a swirl; right-click the island to switch), Stop, Replay, Mute, voice picker, and a link back to the T3 Code thread it came from.
   - When it ends, the island folds to a small badge for five minutes, then hides.
   - While muted, nothing is fetched or played, but the island still shows what tried to play and shakes once.
 - **Read-aloud**: an agent can have any text read in full, not cut to a reply's length, shown as "Requested by" its session:
@@ -73,7 +73,7 @@ The default voices are ElevenLabs' stock voices, listed in `hook/tts-voices.json
 launchctl kickstart -k gui/$(id -u)/com.fueledbydonuts.claude-voice
 ```
 
-The haptic pattern for the island (felt on a Force Touch trackpad) is in the pill's right-click menu.
+Right-click the island or the pill to switch the voice animation (bars or swirl) and the island's haptic pattern (felt on a Force Touch trackpad).
 
 ## How it fits together
 
