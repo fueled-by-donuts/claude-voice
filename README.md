@@ -2,11 +2,11 @@
 
 Hear Claude Code's replies out loud on a Mac, and see what's playing in the notch.
 
-![A reply from a project called acme-shop plays in the notch island, folds to a small badge when it ends, then a read-aloud titled "Bedtime story" plays, marked "Requested by acme-shop".](docs/demo.gif)
+![The notch island: a reply from a project called acme-shop opens it with a swirling voice orb; it folds to a small badge when the reply ends; hovering grows the badge, a click opens the controls with Replay, a click elsewhere folds it; a read-aloud titled "Bedtime story" plays, marked "Requested by acme-shop"; a reply that arrives while muted shows a red muted icon and shakes.](docs/demo.gif)
 
 - **A Stop hook** (`hook/speak-reply.py`) reads each final reply aloud with ElevenLabs, or the built-in macOS voice if there's no key or no network. Code blocks, tables, links and paths are stripped first; replies are cut at 600 characters.
 - **An app** (`app/`) shows what's playing in a Dynamic Island-style panel around the MacBook notch, plus an optional floating pill and a menu bar item.
-  - While something plays, the island is open: source, voice, level bars, Stop, Replay, Mute, voice picker, and a link back to the T3 Code thread it came from.
+  - While something plays, the island is open: source, voice, a swirling orb that moves with the voice, Stop, Replay, Mute, voice picker, and a link back to the T3 Code thread it came from.
   - When it ends, the island folds to a small badge for five minutes, then hides.
   - While muted, nothing is fetched or played, but the island still shows what tried to play and shakes once.
 - **Read-aloud**: an agent can have any text read in full, not cut to a reply's length, shown as "Requested by" its session:

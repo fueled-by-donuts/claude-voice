@@ -182,6 +182,41 @@ struct Bars: View {
     }
 }
 
+/// A swirling orb, Siri-style: three soft coloured blobs that turn and swell with the voice.
+struct Swirl: View {
+    @ObservedObject var store: Store
+    let size: CGFloat
+    private let colors: [Color] = [Color(red: 0.2, green: 0.8, blue: 1.0),
+                                   Color(red: 0.75, green: 0.35, blue: 1.0),
+                                   Color(red: 0.25, green: 0.45, blue: 1.0)]
+
+    var body: some View {
+        let active = store.speaking && !store.muted
+        TimelineView(.animation(minimumInterval: 1 / 60, paused: !active)) { tl in
+            let t = tl.date.timeIntervalSinceReferenceDate
+            let level = active ? (store.level(at: tl.date) ?? (0.45 + 0.2 * sin(t * 3.1))) : 0.12
+            ZStack {
+                ForEach(0..<3, id: \.self) { i in
+                    let d = Double(i)
+                    Ellipse()
+                        .fill(colors[i])
+                        .frame(width: size * (0.62 + 0.3 * level), height: size * (0.42 + 0.28 * level))
+                        .rotationEffect(.radians(t * (1.1 + 0.45 * d) + d * 2.1))
+                        .offset(x: cos(t * 1.6 + d * 2.1) * size * 0.1 * (0.4 + level),
+                                y: sin(t * 1.3 + d * 1.7) * size * 0.1 * (0.4 + level))
+                        .blendMode(.plusLighter)
+                }
+            }
+            .frame(width: size, height: size)
+            .blur(radius: size * 0.09)
+            .scaleEffect(0.72 + 0.35 * level)
+            .opacity(active ? 1 : 0.45)
+            .saturation(store.muted ? 0 : 1)
+        }
+        .frame(width: size, height: size)
+    }
+}
+
 struct IconButton: View {
     let symbol: String
     let help: String
@@ -244,7 +279,7 @@ struct Panel: View {
 /// Session title, voice picker, stop or replay, mute. Shared by the pill and the notch.
 struct ControlsRow: View {
     @ObservedObject var store: Store
-    var barsAfterTitle = false
+    var barsAfterTitle = false  // the island shows its swirl between the title and the buttons
     @State private var hoverTitle = false
 
     var heading: String {
@@ -283,9 +318,8 @@ struct ControlsRow: View {
             .help("Go to this session")
 
             if barsAfterTitle {
-                Bars(store: store)
-                    .foregroundStyle(store.muted ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Color.accentColor))
-                    .padding(.horizontal, 6)
+                Swirl(store: store, size: 30)
+                    .padding(.horizontal, 4)
             }
 
             Menu {
@@ -444,9 +478,6 @@ struct NotchView: View {
         let live = open || peek
         let spring = Animation.spring(duration: 0.45, bounce: 0.3)
         ZStack(alignment: .top) {
-            // Clicks on the clear area around the open island close it.
-            Color.clear.contentShape(Rectangle()).onTapGesture { if open { onClose() } }
-
             ZStack(alignment: .top) {
                 // Closed, while playing: badge left of the notch, bars right. Nothing to click.
                 HStack(spacing: 0) {
@@ -457,9 +488,7 @@ struct NotchView: View {
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(.red)
                     } else {
-                        Bars(store: store)
-                            .scaleEffect(0.75)
-                            .foregroundStyle(Color.accentColor)
+                        Swirl(store: store, size: 20)
                     }
                 }
                 .padding(.horizontal, 10)
@@ -498,6 +527,12 @@ struct NotchView: View {
     }
 }
 
+/// Takes the first click even though the panel never becomes the active window;
+/// without this the click that should open the island only focuses it.
+final class FirstClickHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for _: NSEvent?) -> Bool { true }
+}
+
 final class NotchPanel: NSPanel {
     init(store: Store, notch: NotchState, onOpen: @escaping () -> Void, onClose: @escaping () -> Void) {
         super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -509,7 +544,7 @@ final class NotchPanel: NSPanel {
         hasShadow = false
         hidesOnDeactivate = false
         isMovable = false
-        let host = NSHostingView(rootView: NotchView(store: store, notch: notch, onOpen: onOpen, onClose: onClose))
+        let host = FirstClickHostingView(rootView: NotchView(store: store, notch: notch, onOpen: onOpen, onClose: onClose))
         host.sizingOptions = []
         contentView = host
     }
@@ -674,8 +709,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if notch.expanded && !peek && !menuOpen && Date().timeIntervalSince(lastInside) > 0.4 {
             setOpen(false, haptic: false)
         }
-        // The window takes clicks only when they are meant for the island.
-        let takeClicks = notch.expanded || hover
+        // The window takes clicks only with the pointer on the island itself; everywhere else,
+        // including the clear margin around it, clicks go to the windows underneath (and a click
+        // there folds the open island via the global monitor, unless something is playing).
+        let takeClicks = inside && (peek || notch.expanded)
         if notchPanel.ignoresMouseEvents == takeClicks { notchPanel.ignoresMouseEvents = !takeClicks }
     }
 
