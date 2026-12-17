@@ -2,6 +2,8 @@
 
 Hear Claude Code's replies out loud on a Mac, and see what's playing in the notch.
 
+![A reply from a project called acme-shop plays in the notch island, folds to a small badge when it ends, then a read-aloud titled "Bedtime story" plays, marked "Requested by acme-shop".](docs/demo.gif)
+
 - **A Stop hook** (`hook/speak-reply.py`) reads each final reply aloud with ElevenLabs, or the built-in macOS voice if there's no key or no network. Code blocks, tables, links and paths are stripped first; replies are cut at 600 characters.
 - **An app** (`app/`) shows what's playing in a Dynamic Island-style panel around the MacBook notch, plus an optional floating pill and a menu bar item.
   - While something plays, the island is open: source, voice, level bars, Stop, Replay, Mute, voice picker, and a link back to the T3 Code thread it came from.
