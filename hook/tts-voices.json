@@ -1,0 +1,12 @@
+[
+  {"id": "JBFqnCBsd6RMkjVDRZzb", "name": "George", "kind": "Male"},
+  {"id": "nPczCjzI2devNBz1zQrb", "name": "Brian", "kind": "Male"},
+  {"id": "EXAVITQu4vr4xnSDxMaL", "name": "Sarah", "kind": "Female"},
+  {"id": "Xb7hH8MSUJpSbSDYk0k2", "name": "Alice", "kind": "Female"},
+  {"id": "uCHtuBDOZxwmpHsKz7ii", "name": "Svetlana", "kind": "Whispery, ASMR", "greeting": "Привет! Рада тебя слышать."},
+  {"id": "jmuki9rdPecaWw4g7Exe", "name": "Sarah (warm)", "kind": "Calm, clear", "greeting": "Привет! Рада тебя слышать."},
+  {"id": "xVQH621DS3eyBYrseRt5", "name": "Kate", "kind": "Soft accent", "greeting": "Привет! Рада тебя слышать."},
+  {"id": "fhLywKvvSBS2FpHCxymW", "name": "Ella", "kind": "Warm, motherly", "greeting": "Привет! Рада тебя слышать."},
+  {"id": "a98zlaAGWmORSQiFT1ps", "name": "Natasha", "kind": "Neutral, calm", "greeting": "Привет! Рада тебя слышать."},
+  {"id": "say", "name": "Mac voice", "kind": "Offline"}
+]

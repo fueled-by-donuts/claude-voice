@@ -1,0 +1,282 @@
+"""Tests for speak-reply.py: what each Claude Voice button does to playback.
+
+Run: python3 hook/test_speak_reply.py
+Players are real processes (`sleep` stands in for afplay and say) so Stop is tested
+against something actually running. ElevenLabs is stubbed; no credits are spent.
+"""
+import importlib.util
+import json
+import os
+import tempfile
+import threading
+import time
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+spec = importlib.util.spec_from_file_location("hook", os.path.join(HERE, "speak-reply.py"))
+hook = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(hook)
+
+LONG = "4"  # seconds a fake reply "plays"; Stop must end it long before this
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        d = self.dir
+        for name, path in dict(MUTE="tts-off", LOCK="tts.lock", ORIGIN="tts-origin.json",
+                               LAST_DIR="cache", VOICE_FILE="tts-voice", STOPPED="tts-stopped-at",
+                               PLAYERS="players").items():
+            setattr(hook, name, os.path.join(d, path))
+        hook.player_cmd = lambda path: ["/bin/sleep", LONG]
+        hook.say_cmd = lambda: ["/bin/sh", "-c", f"cat >/dev/null; exec /bin/sleep {LONG}"]
+        hook.loudness = lambda path: [0.5]
+        self.fetches = []
+
+        def fake_audio(text):
+            self.fetches.append((hook.voice_id(), text))
+            return b"audio"
+        hook.elevenlabs_audio = fake_audio
+
+        self.played = []
+        real_run = hook.run_player.__wrapped__ if hasattr(hook.run_player, "__wrapped__") else hook.run_player
+
+        def recording_run(cmd, text_input=None):
+            self.played.append(text_input)
+            return real_run(cmd, text_input)
+        recording_run.__wrapped__ = real_run
+        hook.run_player = recording_run
+
+    def start(self, fn, *args):
+        t = threading.Thread(target=fn, args=args, daemon=True)
+        t.start()
+        return t
+
+    def wait_until(self, cond, timeout=3):
+        end = time.time() + timeout
+        while time.time() < end:
+            if cond():
+                return True
+            time.sleep(0.02)
+        return False
+
+    def playing(self):
+        return os.path.isdir(hook.PLAYERS) and bool(os.listdir(hook.PLAYERS))
+
+    def speaking_flag(self):
+        try:
+            return json.load(open(hook.ORIGIN))["speaking"]
+        except (OSError, ValueError):
+            return None
+
+
+class StopButton(Base):
+    def test_stop_ends_the_reply_that_is_playing(self):
+        t = self.start(hook.speak, "hello", "/p")
+        self.assertTrue(self.wait_until(self.playing))
+        hook.stop()
+        t.join(1)
+        self.assertFalse(t.is_alive(), "reply kept playing after one Stop")
+        self.assertFalse(self.speaking_flag(), "app would still show Speaking")
+
+    def test_stop_ends_the_mac_voice_too(self):
+        hook.elevenlabs_audio = lambda text: None  # falls back to `say`
+        t = self.start(hook.speak, "hello", "/p")
+        self.assertTrue(self.wait_until(self.playing))
+        hook.stop()
+        t.join(1)
+        self.assertFalse(t.is_alive())
+
+    def test_stop_cancels_replies_queued_behind_the_playing_one(self):
+        first = self.start(hook.speak, "first", "/p")
+        self.assertTrue(self.wait_until(self.playing))
+        second = self.start(hook.speak, "second", "/p")  # waits on the lock
+        time.sleep(0.2)
+        hook.stop()
+        first.join(1)
+        second.join(1)
+        self.assertFalse(first.is_alive() or second.is_alive(), "a queued reply started after Stop")
+        self.assertEqual(len(self.played), 1)
+
+    def test_stop_while_audio_is_still_downloading_cancels_it(self):
+        def slow_audio(text):
+            time.sleep(0.5)
+            return b"audio"
+        hook.elevenlabs_audio = slow_audio
+        t = self.start(hook.speak, "hello", "/p")
+        time.sleep(0.1)
+        hook.stop()
+        t.join(2)
+        self.assertEqual(self.played, [], "reply played although Stop came during the download")
+
+    def test_a_reply_that_starts_after_stop_still_plays(self):
+        hook.stop()
+        time.sleep(0.01)
+        t = self.start(hook.speak, "new", "/p")
+        self.assertTrue(self.wait_until(self.playing))
+        hook.stop()
+        t.join(1)
+
+    def test_stop_with_nothing_playing_is_harmless(self):
+        hook.stop()
+        hook.stop()
+
+
+class MuteButton(Base):
+    def test_muted_replies_do_not_play(self):
+        open(hook.MUTE, "w").close()
+        hook.speak("hello", "/p")
+        self.assertEqual(self.played, [])
+
+
+class ReplayButton(Base):
+    def test_replay_plays_the_saved_audio_without_fetching_again(self):
+        open(hook.VOICE_FILE, "w").write("v1")
+        hook.save_last("hello", "/p", b"audio")
+        self.fetches.clear()
+        t = self.start(hook.replay)
+        self.assertTrue(self.wait_until(self.playing))
+        self.assertEqual(self.fetches, [])
+        hook.stop()
+        t.join(1)
+
+    def test_replay_after_a_voice_change_uses_the_new_voice(self):
+        open(hook.VOICE_FILE, "w").write("v1")
+        hook.save_last("hello", "/p", b"audio")
+        open(hook.VOICE_FILE, "w").write("v2")
+        t = self.start(hook.replay)
+        self.assertTrue(self.wait_until(self.playing))
+        self.assertEqual(self.fetches, [("v2", "hello")])
+        hook.stop()
+        t.join(1)
+        self.fetches.clear()
+        t = self.start(hook.replay)  # second replay: v2 audio is saved now
+        self.assertTrue(self.wait_until(self.playing))
+        self.assertEqual(self.fetches, [])
+        hook.stop()
+        t.join(1)
+
+    def test_stop_ends_a_replay(self):
+        hook.save_last("hello", "/p", b"audio")
+        t = self.start(hook.replay)
+        self.assertTrue(self.wait_until(self.playing))
+        hook.stop()
+        t.join(1)
+        self.assertFalse(t.is_alive())
+
+    def test_replay_with_nothing_saved_does_nothing(self):
+        hook.replay()
+        self.assertEqual(self.played, [])
+
+
+class Muted(Base):
+    """Muted means: don't play and don't spend credits, but still show what would have played."""
+
+    def run_main(self, argv, stdin):
+        import io, sys
+        old = sys.argv, sys.stdin
+        sys.argv, sys.stdin = ["speak-reply.py"] + argv, io.StringIO(stdin)
+        try:
+            hook.main()
+        except SystemExit:
+            pass
+        finally:
+            sys.argv, sys.stdin = old
+
+    def test_a_muted_reply_shows_on_the_island_without_fetching(self):
+        open(hook.MUTE, "w").close()
+        before = time.time()
+        self.run_main([], json.dumps({"last_assistant_message": "Hello there.", "cwd": "/p/acme-shop"}))
+        info = json.load(open(hook.ORIGIN))
+        self.assertEqual(self.fetches, [], "spent credits while muted")
+        self.assertFalse(info["speaking"])
+        self.assertGreaterEqual(info["mutedAttempt"], before)
+        self.assertEqual(info["project"], "acme-shop")
+        self.assertEqual(info["kind"], "reply")
+
+    def test_a_muted_read_aloud_shows_its_title_without_fetching(self):
+        open(hook.MUTE, "w").close()
+        self.run_main(["--say", "Bedtime story"], "Once upon a time.")
+        info = json.load(open(hook.ORIGIN))
+        self.assertEqual(self.fetches, [])
+        self.assertEqual(info["kind"], "request")
+        self.assertEqual(info["title"], "Bedtime story")
+        self.assertIn("mutedAttempt", info)
+
+
+class ProjectLabel(Base):
+    def test_a_scratch_chat_is_named_by_its_thread_title_not_its_folder(self):
+        hook.thread_title = lambda: "Weekend plans"
+        hook.mark_origin(os.path.expanduser("~/.t3/scratch/2026-12-16-c061a758"), False)
+        self.assertEqual(json.load(open(hook.ORIGIN))["project"], "Weekend plans")
+
+    def test_a_scratch_chat_without_a_title_says_scratch(self):
+        hook.thread_title = lambda: None
+        hook.mark_origin(os.path.expanduser("~/.t3/scratch/2026-12-16-c061a758"), False)
+        self.assertEqual(json.load(open(hook.ORIGIN))["project"], "Scratch")
+
+    def test_a_project_folder_keeps_its_name(self):
+        hook.thread_title = lambda: "some title"
+        hook.mark_origin("/Users/x/.t3/projects/acme-shop", False)
+        self.assertEqual(json.load(open(hook.ORIGIN))["project"], "acme-shop")
+
+
+class ReadAloud(Base):
+    """speak-reply.py --say: an agent sends any text (a story, a doc) to be read in full."""
+
+    def story(self, sentences):
+        return " ".join(f"Sentence number {i} of the story goes on for a little while." for i in range(sentences))
+
+    def test_long_text_is_read_in_full_in_parts(self):
+        hook.player_cmd = lambda path: ["/bin/sleep", "0.05"]
+        text = self.story(400)  # ~25k characters, far past the 600 a reply is cut to
+        hook.read_aloud(text, "/p", "Bedtime story")
+        spoken = "".join(t for _, t in self.fetches)
+        self.assertGreater(len(self.fetches), 1, "sent as one huge request")
+        self.assertTrue(all(len(t) <= hook.PART_CHARS for _, t in self.fetches))
+        self.assertEqual(spoken.replace(" ", ""), text.replace(" ", ""), "text was lost or cut")
+        self.assertNotIn("continues on screen", spoken)
+
+    def test_origin_says_it_was_requested_and_names_it(self):
+        t = self.start(hook.read_aloud, self.story(5), "/p/acme-shop", "Bedtime story")
+        self.assertTrue(self.wait_until(self.playing))
+        info = json.load(open(hook.ORIGIN))
+        self.assertEqual(info["kind"], "request")
+        self.assertEqual(info["title"], "Bedtime story")
+        self.assertEqual(info["project"], "acme-shop")
+        self.assertTrue(info["speaking"])
+        hook.stop()
+        t.join(1)
+
+    def test_stop_cancels_the_parts_not_yet_played(self):
+        t = self.start(hook.read_aloud, self.story(400), "/p", "Long")
+        self.assertTrue(self.wait_until(self.playing))
+        hook.stop()
+        t.join(1.5)
+        self.assertFalse(t.is_alive(), "kept reading the next part after Stop")
+        self.assertEqual(len(self.played), 1)
+        self.assertFalse(self.speaking_flag())
+
+    def test_stop_does_not_wait_for_the_next_part_to_download(self):
+        fetch = hook.elevenlabs_audio
+        def slow(text):
+            if self.fetches:  # every part after the first takes long to fetch
+                time.sleep(3)
+            return fetch(text)
+        hook.elevenlabs_audio = slow
+        t = self.start(hook.read_aloud, self.story(400), "/p", "Long")
+        self.assertTrue(self.wait_until(self.playing))
+        hook.stop()
+        t.join(1)
+        self.assertFalse(t.is_alive(), "Stop waited for the next part's download")
+        self.assertFalse(self.speaking_flag())
+
+    def test_a_reply_does_not_replace_the_last_reply_for_replay(self):
+        hook.player_cmd = lambda path: ["/bin/sleep", "0.05"]
+        hook.speak("the reply", "/p")
+        hook.read_aloud(self.story(3), "/p", "Story")
+        self.assertEqual(json.load(open(os.path.join(hook.LAST_DIR, "last.json")))["text"], "the reply")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

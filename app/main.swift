@@ -1,0 +1,771 @@
+// Claude Voice: controls for speak-reply.py in a floating pill, a notch island (experimental), and the menu bar.
+// Talks to the hook only through files in ~/.claude:
+//   tts-off          exists = muted
+//   tts-voice        ElevenLabs voice id, or "say" for the macOS voice
+//   hooks/tts-voices.json  the voice list, shared with the hook
+//   tts-cache/last.json    the last reply, which Replay plays again (speak-reply.py --replay)
+//   tts-origin.json  written by the hook: {"link": "t3code://…", "project": "…", "speaking": bool,
+//                    "levels": [0..1], "levelHz": 30, "started": unix time}  (levels only for ElevenLabs audio)
+// Build and install: app/build.sh (or ./install.sh at the repo root)
+import AppKit
+import SwiftUI
+
+let home = NSString(string: "~/.claude").expandingTildeInPath
+let muteFile = home + "/tts-off"
+let voiceFile = home + "/tts-voice"
+let originFile = home + "/tts-origin.json"
+
+let lastFile = home + "/tts-cache/last.json"
+
+struct Voice: Identifiable, Hashable, Decodable {
+    let id: String
+    let name: String
+    let kind: String
+    var label: String { "\(name) · \(kind)" }
+}
+
+// Read once at launch; edit hooks/tts-voices.json and restart the app to change it.
+let voices: [Voice] = {
+    let url = URL(fileURLWithPath: home + "/hooks/tts-voices.json")
+    let list = (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode([Voice].self, from: $0) } ?? []
+    return list.isEmpty ? [Voice(id: "say", name: "Mac voice", kind: "Offline")] : list
+}()
+
+final class Store: ObservableObject {
+    @Published var muted = false
+    @Published var voiceID = voices[0].id
+    @Published var project: String?
+    @Published var link: URL?
+    @Published var speaking = false
+    @Published var hasLast = false
+    /// "reply" (a session's reply) or "request" (text an agent sent to be read in full).
+    @Published var kind = "reply"
+    @Published var title: String?
+    @Published var part = 0
+    @Published var parts = 0
+    var isRequest: Bool { kind == "request" }
+    /// When the hook last skipped something because replies are muted (unix time, 0 = never).
+    var mutedAttempt = 0.0
+    // Loudness of the reply that is playing, sampled levelHz times a second from `started`.
+    var levels: [Double] = []
+    var levelHz = 30.0
+    var started = 0.0
+
+    /// Loudness 0..1 at a moment of the playing reply, or nil when there is none (macOS voice).
+    func level(at date: Date, lagFrames: Double = 0) -> Double? {
+        guard !levels.isEmpty else { return nil }
+        let x = (date.timeIntervalSince1970 - started) * levelHz - lagFrames
+        guard x >= 0 else { return 0 }
+        let i = Int(x)
+        guard i + 1 < levels.count else { return i < levels.count ? levels[i] : 0 }
+        let f = x - Double(i)
+        return levels[i] * (1 - f) + levels[i + 1] * f
+    }
+
+    var voice: Voice { voices.first { $0.id == voiceID } ?? voices[0] }
+
+    func reload() {
+        let m = FileManager.default.fileExists(atPath: muteFile)
+        if m != muted { muted = m }
+        let v = (try? String(contentsOfFile: voiceFile, encoding: .utf8))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let vid = (v?.isEmpty == false ? v! : voices[0].id)
+        if vid != voiceID { voiceID = vid }
+        let info = (try? Data(contentsOf: URL(fileURLWithPath: originFile)))
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        let p = info?["project"] as? String
+        if p != project { project = p }
+        let l = (info?["link"] as? String).flatMap(URL.init(string:))
+        if l != link { link = l }
+        levels = info?["levels"] as? [Double] ?? []
+        levelHz = info?["levelHz"] as? Double ?? 30
+        started = info?["started"] as? Double ?? 0
+        mutedAttempt = info?["mutedAttempt"] as? Double ?? 0
+        let k = info?["kind"] as? String ?? "reply"
+        if k != kind { kind = k }
+        let t = info?["title"] as? String
+        if t != title { title = t }
+        let pa = info?["part"] as? Int ?? 0, ps = info?["parts"] as? Int ?? 0
+        if pa != part { part = pa }
+        if ps != parts { parts = ps }
+        let h = FileManager.default.fileExists(atPath: lastFile)
+        if h != hasLast { hasLast = h }
+        let s = (info?["speaking"] as? Bool ?? false) && !muted
+        if s != speaking { speaking = s }
+    }
+
+    func setMuted(_ on: Bool) {
+        if on {
+            FileManager.default.createFile(atPath: muteFile, contents: nil)
+            stop()
+        } else {
+            try? FileManager.default.removeItem(atPath: muteFile)
+        }
+        reload()
+    }
+
+    func setVoice(_ v: Voice) {
+        try? v.id.write(toFile: voiceFile, atomically: true, encoding: .utf8)
+        reload()
+        // Let the new voice say a line, unless a reply is playing (it would talk over it).
+        if !speaking && !muted { preview() }
+    }
+
+    var hookProcess: Process?
+
+    /// Runs speak-reply.py with a mode flag, replacing whatever it was already playing for us.
+    func runHook(_ flag: String) {
+        hookProcess?.terminate()
+        stop()
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        p.arguments = [home + "/hooks/speak-reply.py", flag]
+        try? p.run()
+        hookProcess = p
+    }
+
+    func preview() { runHook("--preview") }
+    func replay() { runHook("--replay") }
+
+    /// Stops the playing reply and cancels any already queued (speak-reply.py --stop).
+    func stop() {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        p.arguments = [home + "/hooks/speak-reply.py", "--stop"]
+        try? p.run()
+        p.waitUntilExit()  // so a replay or preview started right after isn't cancelled too
+    }
+
+    func goToOrigin() {
+        if let link { NSWorkspace.shared.open(link) }
+    }
+}
+
+// MARK: - Floating panel
+
+/// Lets the panel be dragged from any spot that isn't a control.
+struct DragArea: NSViewRepresentable {
+    final class View: NSView {
+        override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
+    }
+    func makeNSView(context: Context) -> NSView { View() }
+    func updateNSView(_: NSView, context: Context) {}
+}
+
+struct Bars: View {
+    @ObservedObject var store: Store
+    // Middle bars swing most; each bar trails the one before it by a frame, so the row ripples.
+    private let weights = [0.55, 0.8, 1.0, 0.8, 0.55]
+
+    var body: some View {
+        let active = store.speaking
+        TimelineView(.animation(minimumInterval: 1 / 60, paused: !active)) { tl in
+            HStack(alignment: .center, spacing: 3) {
+                ForEach(0..<weights.count, id: \.self) { i in
+                    Capsule()
+                        .frame(width: 3, height: height(i, tl.date, active))
+                }
+            }
+            .frame(width: 27, height: 22)
+        }
+        .animation(.smooth(duration: 0.25), value: active)
+    }
+
+    private func height(_ i: Int, _ date: Date, _ active: Bool) -> CGFloat {
+        guard active else { return 4 }
+        let lag = Double(abs(i - 2))
+        let level = store.level(at: date, lagFrames: lag)
+            // macOS voice: no levels to read, so a calm idle motion.
+            ?? (0.35 + 0.25 * sin(date.timeIntervalSinceReferenceDate * 4 + Double(i) * 0.9))
+        return 4 + 18 * CGFloat(level * weights[i])
+    }
+}
+
+struct IconButton: View {
+    let symbol: String
+    let help: String
+    var tint: Color = .primary
+    let action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 28, height: 28)
+                .background(Circle().fill(.primary.opacity(hover ? 0.1 : 0)))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+        .help(help)
+    }
+}
+
+struct Panel: View {
+    @ObservedObject var store: Store
+
+    var body: some View {
+        HStack(spacing: 2) {
+            Bars(store: store)
+                .foregroundStyle(store.muted ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Color.accentColor))
+                .padding(.leading, 16)
+                .padding(.trailing, 4)
+            ControlsRow(store: store)
+        }
+        .padding(.leading, 0)
+        .padding(.trailing, 10)
+        .padding(.vertical, 7)
+        .frame(width: 300)
+        .background(DragArea())
+        // Right-click: the menu bar icon is hidden on some screens, so the haptic test lives here too.
+        .contextMenu {
+            Menu("Island haptic") {
+                ForEach(Array(App.haptics.enumerated()), id: \.offset) { i, h in
+                    Button {
+                        UserDefaults.standard.set(i, forKey: "haptic")
+                        if let p = h.1 { NSHapticFeedbackManager.defaultPerformer.perform(p, performanceTime: .now) }
+                    } label: {
+                        if i == (UserDefaults.standard.object(forKey: "haptic") as? Int ?? 2) { Label(h.0, systemImage: "checkmark") }
+                        else { Text(h.0) }
+                    }
+                }
+            }
+        }
+        .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(.primary.opacity(0.08)))
+        .animation(.spring(duration: 0.3), value: store.speaking)
+        .padding(10)  // room for the shadow
+    }
+}
+
+/// Session title, voice picker, stop or replay, mute. Shared by the pill and the notch.
+struct ControlsRow: View {
+    @ObservedObject var store: Store
+    var barsAfterTitle = false
+    @State private var hoverTitle = false
+
+    var heading: String {
+        store.isRequest ? (store.title ?? "Read aloud") : (store.project ?? "No reply yet")
+    }
+    var subheading: String {
+        if store.muted { return "Muted" }
+        if store.isRequest {
+            let part = store.parts > 1 ? " · part \(store.part) of \(store.parts)" : ""
+            return "Requested by \(store.project ?? "a session") · \(store.voice.name)\(part)"
+        }
+        return store.speaking ? "Speaking · \(store.voice.name)" : store.voice.name
+    }
+
+    var body: some View {
+        HStack(spacing: 2) {
+            Button(action: store.goToOrigin) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(heading)
+                        .font(.system(size: 12, weight: .semibold))
+                        .lineLimit(1)
+                    Text(subheading)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(.primary.opacity(hoverTitle && store.link != nil ? 0.08 : 0)))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(store.link == nil)
+            .onHover { hoverTitle = $0 }
+            .help("Go to this session")
+
+            if barsAfterTitle {
+                Bars(store: store)
+                    .foregroundStyle(store.muted ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Color.accentColor))
+                    .padding(.horizontal, 6)
+            }
+
+            Menu {
+                ForEach(voices) { v in
+                    Button { store.setVoice(v) } label: {
+                        if v.id == store.voiceID { Label(v.label, systemImage: "checkmark") }
+                        else { Text(v.label) }
+                    }
+                }
+            } label: {
+                Image(systemName: "person.wave.2.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .frame(width: 28, height: 28)
+                    .contentShape(Circle())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Voice")
+
+            if store.speaking {
+                IconButton(symbol: "stop.fill", help: "Stop this reply", action: store.stop)
+                    .transition(.scale.combined(with: .opacity))
+            } else if store.hasLast && !store.muted {
+                IconButton(symbol: "arrow.counterclockwise", help: "Play the last reply again", action: store.replay)
+                    .transition(.scale.combined(with: .opacity))
+            }
+
+            IconButton(symbol: store.muted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                       help: store.muted ? "Unmute" : "Mute",
+                       tint: store.muted ? .red : .primary) { store.setMuted(!store.muted) }
+        }
+    }
+}
+
+// MARK: - Notch (Dynamic Island style)
+
+/// Where the camera notch is. Without a notched screen (lid closed, external display only),
+/// a notch-sized spot at the top centre of the main screen stands in for it.
+struct NotchGeometry: Equatable {
+    var screenFrame: NSRect
+    var width: CGFloat
+    var height: CGFloat
+    var centerX: CGFloat
+    var hasNotch: Bool
+
+    static func current() -> NotchGeometry {
+        if let s = NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }),
+           let l = s.auxiliaryTopLeftArea, let r = s.auxiliaryTopRightArea {
+            let w = s.frame.width - l.width - r.width
+            return NotchGeometry(screenFrame: s.frame, width: w, height: s.safeAreaInsets.top,
+                                 centerX: s.frame.minX + l.width + w / 2, hasNotch: true)
+        }
+        let s = NSScreen.main ?? NSScreen.screens[0]
+        return NotchGeometry(screenFrame: s.frame, width: 200, height: max(24, s.frame.maxY - s.visibleFrame.maxY),
+                             centerX: s.frame.midX, hasNotch: false)
+    }
+}
+
+final class NotchState: ObservableObject {
+    @Published var geo = NotchGeometry.current()
+    @Published var expanded = false   // clicked open
+    @Published var hover = false      // pointer on the closed island while it plays
+    @Published var mutedFlash = false // something tried to play while muted: show it briefly
+    @Published var ready = false      // a reply finished in the last few minutes: stay as a small peek
+    @Published var shakes: CGFloat = 0
+    let wing: CGFloat = 38            // width beside the notch for the badge and the bars
+    let flare: CGFloat = 8            // top corners curve outward into the menu bar by this much
+    var openSize: CGSize { CGSize(width: max(geo.width + 2 * wing, 420), height: geo.height + 66) }
+    /// The window: the open island, its flares, and room for the spring to overshoot.
+    var maxSize: CGSize { CGSize(width: openSize.width + 2 * flare + 40, height: openSize.height + 16) }
+
+    /// The island's body (without flares). Nothing playing: the notch itself, drawn invisible.
+    func size(speaking: Bool) -> CGSize {
+        if expanded { return openSize }
+        if speaking || mutedFlash || ready { return CGSize(width: geo.width + 2 * wing, height: geo.height) }
+        return CGSize(width: geo.width, height: geo.height)
+    }
+}
+
+/// Side-to-side shake, one cycle per unit of `animatableData`.
+struct Shake: GeometryEffect {
+    var animatableData: CGFloat
+    func effectValue(size _: CGSize) -> ProjectionTransform {
+        ProjectionTransform(CGAffineTransform(translationX: 6 * sin(animatableData * .pi * 2), y: 0))
+    }
+}
+
+/// The island's outline: rounded bottom corners, and top corners that curve outward
+/// into the menu bar so it reads as part of the notch. `flare` is drawn outside the body.
+struct IslandShape: Shape {
+    var radius: CGFloat
+    var flare: CGFloat
+    /// Leave out the top edge: for the border, which would otherwise draw a line along the screen's top.
+    var outlineOnly = false
+    var animatableData: CGFloat {
+        get { radius }
+        set { radius = newValue }
+    }
+
+    func path(in r: CGRect) -> Path {
+        let f = flare, w = r.width, h = r.height, rad = min(radius, (w - 2 * f) / 2, h / 2)
+        var p = Path()
+        p.move(to: CGPoint(x: 0, y: 0))
+        p.addQuadCurve(to: CGPoint(x: f, y: f), control: CGPoint(x: f, y: 0))
+        p.addLine(to: CGPoint(x: f, y: h - rad))
+        p.addArc(tangent1End: CGPoint(x: f, y: h), tangent2End: CGPoint(x: f + rad, y: h), radius: rad)
+        p.addLine(to: CGPoint(x: w - f - rad, y: h))
+        p.addArc(tangent1End: CGPoint(x: w - f, y: h), tangent2End: CGPoint(x: w - f, y: h - rad), radius: rad)
+        p.addLine(to: CGPoint(x: w - f, y: f))
+        p.addQuadCurve(to: CGPoint(x: w, y: 0), control: CGPoint(x: w - f, y: 0))
+        if !outlineOnly { p.closeSubpath() }
+        return p
+    }
+}
+
+/// Left of the notch: who is talking. A reply shows its project's initial on a colour fixed
+/// per project; a read-aloud request shows a book on indigo, so the two never look alike.
+struct Badge: View {
+    @ObservedObject var store: Store
+    let size: CGFloat
+
+    var color: Color {
+        if store.isRequest { return Color(red: 0.36, green: 0.33, blue: 0.85) }
+        let name = store.project ?? "?"
+        let hue = Double(name.unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) & 0xffff } % 360) / 360
+        return Color(hue: hue, saturation: 0.55, brightness: 0.85)
+    }
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
+            .fill(color)
+            .frame(width: size, height: size)
+            .overlay {
+                if store.isRequest {
+                    Image(systemName: "book.fill").font(.system(size: size * 0.5, weight: .semibold))
+                } else {
+                    Text(String((store.project ?? "?").prefix(1)).uppercased())
+                        .font(.system(size: size * 0.55, weight: .bold, design: .rounded))
+                }
+            }
+            .foregroundStyle(.white)
+    }
+}
+
+struct NotchView: View {
+    @ObservedObject var store: Store
+    @ObservedObject var notch: NotchState
+    var onOpen: () -> Void = {}
+    var onClose: () -> Void = {}
+
+    var body: some View {
+        let body = notch.size(speaking: store.speaking)
+        let open = notch.expanded
+        let peek = store.speaking || notch.mutedFlash || notch.ready
+        let live = open || peek
+        let spring = Animation.spring(duration: 0.45, bounce: 0.3)
+        ZStack(alignment: .top) {
+            // Clicks on the clear area around the open island close it.
+            Color.clear.contentShape(Rectangle()).onTapGesture { if open { onClose() } }
+
+            ZStack(alignment: .top) {
+                // Closed, while playing: badge left of the notch, bars right. Nothing to click.
+                HStack(spacing: 0) {
+                    Badge(store: store, size: 18)
+                    Spacer(minLength: 0)
+                    if store.muted {
+                        Image(systemName: "speaker.slash.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.red)
+                    } else {
+                        Bars(store: store)
+                            .scaleEffect(0.75)
+                            .foregroundStyle(Color.accentColor)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .frame(height: notch.geo.height)
+                .opacity(open || !peek ? 0 : 1)
+
+                // Open: the full controls under the notch.
+                HStack(spacing: 10) {
+                    Badge(store: store, size: 38)
+                    ControlsRow(store: store, barsAfterTitle: true)
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, notch.geo.height + 6)
+                .opacity(open ? 1 : 0)
+                .animation(open ? .easeOut(duration: 0.2).delay(0.12) : .easeOut(duration: 0.1), value: open)
+            }
+            .frame(width: body.width, height: body.height, alignment: .top)
+            .padding(.horizontal, notch.flare)
+            .background(IslandShape(radius: open ? 24 : 10, flare: notch.flare).fill(Color.black))
+            // Hairline border so black doesn't vanish into dark windows behind it.
+            .overlay(IslandShape(radius: open ? 24 : 10, flare: notch.flare, outlineOnly: true)
+                .stroke(Color.white.opacity(0.14), lineWidth: 1))
+            .contentShape(IslandShape(radius: open ? 24 : 10, flare: notch.flare))
+            .onTapGesture { if !open && peek { onOpen() } }
+            .scaleEffect(notch.hover && !open ? 1.07 : 1, anchor: .top)
+            .modifier(Shake(animatableData: notch.shakes))
+            // Nothing playing and not open: draw nothing, the real notch is there.
+            .opacity(live ? 1 : 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .environment(\.colorScheme, .dark)
+        .animation(spring, value: open)
+        .animation(spring, value: store.speaking)
+        .animation(spring, value: notch.mutedFlash)
+        .animation(.spring(duration: 0.3, bounce: 0.45), value: notch.hover)
+    }
+}
+
+final class NotchPanel: NSPanel {
+    init(store: Store, notch: NotchState, onOpen: @escaping () -> Void, onClose: @escaping () -> Void) {
+        super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        isFloatingPanel = true
+        level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 3)  // above the menu bar
+        collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+        backgroundColor = .clear
+        isOpaque = false
+        hasShadow = false
+        hidesOnDeactivate = false
+        isMovable = false
+        let host = NSHostingView(rootView: NotchView(store: store, notch: notch, onOpen: onOpen, onClose: onClose))
+        host.sizingOptions = []
+        contentView = host
+    }
+    override var canBecomeKey: Bool { true }
+}
+
+final class FloatingPanel: NSPanel {
+    init(store: Store) {
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 310, height: 64),
+                   styleMask: [.borderless, .nonactivatingPanel],
+                   backing: .buffered, defer: false)
+        isFloatingPanel = true
+        level = .floating
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        backgroundColor = .clear
+        isOpaque = false
+        hasShadow = true
+        hidesOnDeactivate = false
+        let host = NSHostingView(rootView: Panel(store: store))
+        host.sizingOptions = [.preferredContentSize]
+        contentView = host
+        if !setFrameUsingName("ClaudeVoicePanel"), let screen = NSScreen.main {
+            let f = screen.visibleFrame
+            setFrameOrigin(NSPoint(x: f.maxX - frame.width - 16, y: f.maxY - frame.height - 16))
+        }
+        setFrameAutosaveName("ClaudeVoicePanel")
+    }
+    override var canBecomeKey: Bool { true }
+}
+
+// MARK: - App
+
+final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    let store = Store()
+    let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    var panel: FloatingPanel!
+    let notch = NotchState()
+    var notchPanel: NotchPanel!
+    let menu = NSMenu()
+    var showPanel: Bool {
+        get { UserDefaults.standard.object(forKey: "showPanel") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "showPanel") }
+    }
+    /// The notch island (experimental) runs alongside the pill; each is switched on its own.
+    var showNotch: Bool {
+        get { UserDefaults.standard.object(forKey: "showNotch") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "showNotch") }
+    }
+    var menuOpen = false
+    var lastInside = Date.distantPast
+    var seenMutedAttempt = 0.0
+    var flashUntil = Date.distantPast
+    var readyUntil = Date.distantPast
+    var wasSpeaking = false
+    /// How long the island stays as a small peek after a reply ends, so Replay and Go to stay close.
+    let readyFor: TimeInterval = 5 * 60
+
+    func applicationDidFinishLaunching(_: Notification) {
+        panel = FloatingPanel(store: store)
+        notchPanel = NotchPanel(store: store, notch: notch,
+                                onOpen: { [weak self] in self?.setOpen(true) },
+                                onClose: { [weak self] in self?.setOpen(false) })
+        // A click anywhere outside the island closes it. Mouse monitors need no permission.
+        NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            // While something plays the island stays open; otherwise a click elsewhere folds it.
+            if self?.notch.expanded == true && self?.store.speaking == false { self?.setOpen(false) }
+        }
+        menu.delegate = self
+        menu.autoenablesItems = false
+        item.menu = menu
+        store.reload()
+        seenMutedAttempt = store.mutedAttempt  // don't flash for one that happened before launch
+        refreshIcon()
+        showControls()
+        // The hook and the terminal also change these files; stay in step with them.
+        Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            self?.store.reload()
+            self?.refreshIcon()
+        }
+        // Hover is read from the pointer position: the notch window changes size under the
+        // pointer, which tracking areas miss. Needs no permission.
+        Timer.scheduledTimer(withTimeInterval: 1.0 / 20, repeats: true) { [weak self] _ in self?.tickNotch() }
+        let nc = NotificationCenter.default
+        nc.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.notch.geo = .current()
+            self?.placeNotchWindow()
+        }
+        // Keep the notch open while its voice menu is showing.
+        nc.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { [weak self] _ in self?.menuOpen = true }
+        nc.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: .main) { [weak self] _ in self?.menuOpen = false }
+    }
+
+    func showControls() {
+        if showPanel { panel.orderFrontRegardless() } else { panel.orderOut(nil) }
+        if showNotch {
+            placeNotchWindow()
+            notchPanel.orderFrontRegardless()
+        } else {
+            notchPanel.orderOut(nil)
+        }
+    }
+
+    /// The notch window never changes size: it is as big as the open island plus room for the
+    /// spring's overshoot, and only the black shape inside it animates. Clicks pass through it
+    /// while the island is closed, so the menu bar and windows under it keep working.
+    func placeNotchWindow() {
+        let g = notch.geo
+        let w = notch.maxSize.width, h = notch.maxSize.height
+        notchPanel.setFrame(NSRect(x: g.centerX - w / 2, y: g.screenFrame.maxY - h, width: w, height: h), display: true)
+        notchPanel.ignoresMouseEvents = true
+    }
+
+    /// Haptic only when the user did it (click); opening and folding on their own stays silent.
+    func setOpen(_ open: Bool, haptic: Bool = true) {
+        guard open != notch.expanded else { return }
+        notch.expanded = open
+        notch.hover = false
+        if haptic { playHaptic() }
+    }
+
+    func tickNotch() {
+        guard notchPanel.isVisible else { return }
+        // Something tried to play while muted: show it for a few seconds and shake, with a buzz.
+        if store.mutedAttempt > seenMutedAttempt {
+            seenMutedAttempt = store.mutedAttempt
+            flashUntil = Date().addingTimeInterval(4)
+            notch.mutedFlash = true
+            withAnimation(.linear(duration: 0.5).delay(0.35)) { notch.shakes += 3 }
+            for i in 0..<3 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35 + Double(i) * 0.16) { [weak self] in self?.playHaptic() }
+            }
+        }
+        if notch.mutedFlash && Date() > flashUntil && !notch.hover && !notch.expanded {
+            notch.mutedFlash = false
+        }
+        // Playing: always fully open. Finished: fold to a small peek for a few minutes, then go.
+        if store.speaking && !wasSpeaking { setOpen(true, haptic: false) }
+        if !store.speaking && wasSpeaking {
+            readyUntil = Date().addingTimeInterval(readyFor)
+            let pointerOn = notchPanel.frame.contains(NSEvent.mouseLocation) && Date().timeIntervalSince(lastInside) < 0.4
+            if !pointerOn && !menuOpen { setOpen(false, haptic: false) }
+        }
+        wasSpeaking = store.speaking
+        let ready = !store.speaking && Date() < readyUntil
+        if ready != notch.ready { notch.ready = ready }
+        let peek = store.speaking || notch.mutedFlash || ready
+
+        let g = notch.geo
+        let size = notch.size(speaking: store.speaking)
+        let w = size.width + 2 * notch.flare
+        let island = NSRect(x: g.centerX - w / 2, y: g.screenFrame.maxY - size.height, width: w, height: size.height)
+        let inside = island.insetBy(dx: 0, dy: -2).contains(NSEvent.mouseLocation)
+        if inside { lastInside = Date() }
+
+        // Closed and playing: the pointer on it makes it grow a little, with a tap.
+        let hover = peek && !notch.expanded && inside
+        if hover != notch.hover {
+            notch.hover = hover
+            if hover { playHaptic() }
+        }
+        // Open: folds back once nothing plays and the pointer has left (and no menu is showing).
+        if notch.expanded && !peek && !menuOpen && Date().timeIntervalSince(lastInside) > 0.4 {
+            setOpen(false, haptic: false)
+        }
+        // The window takes clicks only when they are meant for the island.
+        let takeClicks = notch.expanded || hover
+        if notchPanel.ignoresMouseEvents == takeClicks { notchPanel.ignoresMouseEvents = !takeClicks }
+    }
+
+    /// The three patterns macOS offers. They are felt only with a finger on a Force Touch trackpad.
+    static let haptics: [(String, NSHapticFeedbackManager.FeedbackPattern?)] =
+        [("None", nil), ("Generic", .generic), ("Alignment", .alignment), ("Level change", .levelChange)]
+    var hapticIndex: Int {
+        get { UserDefaults.standard.object(forKey: "haptic") as? Int ?? 2 }
+        set { UserDefaults.standard.set(newValue, forKey: "haptic") }
+    }
+    func playHaptic() {
+        guard let p = App.haptics[min(hapticIndex, App.haptics.count - 1)].1 else { return }
+        NSHapticFeedbackManager.defaultPerformer.perform(p, performanceTime: .now)
+    }
+
+    func refreshIcon() {
+        let symbol = store.muted ? "speaker.slash.fill" : "speaker.wave.2.fill"
+        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: store.muted ? "Replies muted" : "Replies spoken")
+        image?.isTemplate = true
+        item.button?.image = image
+    }
+
+    // Rebuilt each time it opens, so titles and checkmarks are current.
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let jump = add(store.project.map { "Go to \($0) (last reply)" } ?? "Go to last reply", #selector(goTo), "g")
+        jump.isEnabled = store.link != nil
+        menu.addItem(.separator())
+        add(store.muted ? "Unmute Claude replies" : "Mute Claude replies", #selector(flip), "m")
+        add("Stop current reply", #selector(stop), "s").isEnabled = store.speaking
+        add("Replay last reply", #selector(replay), "r").isEnabled = store.hasLast && !store.muted
+
+        let voiceItem = NSMenuItem(title: "Voice", action: nil, keyEquivalent: "")
+        let sub = NSMenu()
+        for (i, v) in voices.enumerated() {
+            let vi = NSMenuItem(title: v.label, action: #selector(pickVoice(_:)), keyEquivalent: "")
+            vi.target = self
+            vi.tag = i
+            vi.state = v.id == store.voiceID ? .on : .off
+            sub.addItem(vi)
+        }
+        voiceItem.submenu = sub
+        menu.addItem(voiceItem)
+
+        menu.addItem(.separator())
+        add(showPanel ? "Hide floating pill" : "Show floating pill", #selector(togglePanel), "f")
+        add(showNotch ? "Hide notch island (experimental)" : "Show notch island (experimental)", #selector(toggleNotch), "n")
+        let hapticItem = NSMenuItem(title: "Island haptic", action: nil, keyEquivalent: "")
+        let hsub = NSMenu()
+        for (i, h) in App.haptics.enumerated() {
+            let hi = NSMenuItem(title: h.0, action: #selector(pickHaptic(_:)), keyEquivalent: "")
+            hi.target = self
+            hi.tag = i
+            hi.state = i == hapticIndex ? .on : .off
+            hsub.addItem(hi)
+        }
+        hapticItem.submenu = hsub
+        menu.addItem(hapticItem)
+        menu.addItem(.separator())
+        menu.addItem(NSMenuItem(title: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+    }
+
+    @discardableResult
+    func add(_ title: String, _ action: Selector, _ key: String) -> NSMenuItem {
+        let mi = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        mi.target = self
+        menu.addItem(mi)
+        return mi
+    }
+
+    @objc func goTo() { store.goToOrigin() }
+    @objc func flip() { store.setMuted(!store.muted); refreshIcon() }
+    @objc func stop() { store.stop() }
+    @objc func replay() { store.replay() }
+    @objc func pickVoice(_ sender: NSMenuItem) { store.setVoice(voices[sender.tag]) }
+    @objc func togglePanel() {
+        showPanel.toggle()
+        showControls()
+    }
+    @objc func pickHaptic(_ sender: NSMenuItem) {
+        hapticIndex = sender.tag
+        playHaptic()  // the finger is on the trackpad from the click, so this one is felt
+    }
+    @objc func toggleNotch() {
+        showNotch.toggle()
+        showControls()
+    }
+}
+
+let app = NSApplication.shared
+let delegate = App()
+app.delegate = delegate
+app.setActivationPolicy(.accessory)
+app.run()

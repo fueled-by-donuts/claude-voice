@@ -1,0 +1,84 @@
+# Claude Voice
+
+Hear Claude Code's replies out loud on a Mac, and see what's playing in the notch.
+
+- **A Stop hook** (`hook/speak-reply.py`) reads each final reply aloud with ElevenLabs, or the built-in macOS voice if there's no key or no network. Code blocks, tables, links and paths are stripped first; replies are cut at 600 characters.
+- **An app** (`app/`) shows what's playing in a Dynamic Island-style panel around the MacBook notch, plus an optional floating pill and a menu bar item.
+  - While something plays, the island is open: source, voice, level bars, Stop, Replay, Mute, voice picker, and a link back to the T3 Code thread it came from.
+  - When it ends, the island folds to a small badge for five minutes, then hides.
+  - While muted, nothing is fetched or played, but the island still shows what tried to play and shakes once.
+- **Read-aloud**: an agent can have any text read in full, not cut to a reply's length, shown as "Requested by" its session:
+
+  ```sh
+  ~/.claude/hooks/speak-reply.py --say "Bedtime story" < story.md
+  ```
+
+## Requirements
+
+macOS 14 or later, Xcode command line tools (`swiftc`), Python 3. An ElevenLabs API key is optional.
+
+## Install
+
+```sh
+git clone https://github.com/fueled-by-donuts/claude-voice
+cd claude-voice
+./install.sh
+```
+
+`install.sh` links the hook files into `~/.claude/hooks` and builds `~/Applications/Claude Voice.app`, which starts at login. Set `BUNDLE_ID` to use your own bundle id.
+
+Then register the Stop hook in `~/.claude/settings.json`:
+
+```json
+{
+  "hooks": {
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "python3 ~/.claude/hooks/speak-reply.py", "timeout": 10 }] }
+    ]
+  }
+}
+```
+
+### ElevenLabs
+
+Store the key in the macOS Keychain under the service `elevenlabs`:
+
+```sh
+security add-generic-password -s elevenlabs -a "$USER" -w
+```
+
+The key only needs the Text to Speech permission. Replies use the `eleven_flash_v2_5` model. Without a key, the macOS voice is used.
+
+## Use
+
+| | |
+|---|---|
+| Mute / unmute | Island or pill button, or `touch ~/.claude/tts-off` / `rm ~/.claude/tts-off` |
+| Stop (and cancel queued replies) | Stop button, or `speak-reply.py --stop` |
+| Play the last reply again | Replay button, or `speak-reply.py --replay` |
+| Hear the chosen voice | Pick it in the voice menu, or `speak-reply.py --preview` |
+| See what would be spoken | `speak-reply.py --print < payload.json` |
+
+Voices are listed in `hook/tts-voices.json`. Restart the app after editing it:
+
+```sh
+launchctl kickstart -k gui/$(id -u)/com.fueledbydonuts.claude-voice
+```
+
+The haptic pattern for the island (felt on a Force Touch trackpad) is in the pill's right-click menu.
+
+## How it fits together
+
+The hook and the app share only files in `~/.claude`. `speak-reply.py`'s docstring and `app/main.swift`'s header list each one.
+
+## Tests
+
+```sh
+python3 hook/test_speak_reply.py
+```
+
+The tests use real processes as players and a stubbed ElevenLabs, so they spend no credits. The app has no tests of its own: its buttons call the hook, which is tested.
+
+## License
+
+MIT
