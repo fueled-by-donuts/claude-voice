@@ -116,26 +116,34 @@ final class Store: ObservableObject {
 
     /// Runs speak-reply.py with a mode flag, replacing whatever it was already playing for us.
     func runHook(_ flag: String) {
-        hookProcess?.terminate()
-        stop()
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        p.arguments = [home + "/hooks/speak-reply.py", flag]
-        try? p.run()
-        hookProcess = p
+        hookQueue.async { [self] in
+            hookProcess?.terminate()
+            runStop()
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            p.arguments = [home + "/hooks/speak-reply.py", flag]
+            try? p.run()
+            hookProcess = p
+        }
     }
 
     func preview() { runHook("--preview") }
     func replay() { runHook("--replay") }
 
     /// Stops the playing reply and cancels any already queued (speak-reply.py --stop).
-    func stop() {
+    /// Hook commands run here, one at a time and in order, never on the main thread: starting
+    /// Python takes ~80 ms, and waiting for it there froze the UI on every click.
+    private let hookQueue = DispatchQueue(label: "claude-voice.hook")
+
+    private func runStop() {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         p.arguments = [home + "/hooks/speak-reply.py", "--stop"]
         try? p.run()
-        p.waitUntilExit()  // so a replay or preview started right after isn't cancelled too
+        p.waitUntilExit()  // so a replay or preview queued right after isn't cancelled too
     }
+
+    func stop() { hookQueue.async { [self] in runStop() } }
 
     func goToOrigin() {
         if let link { NSWorkspace.shared.open(link) }
@@ -526,7 +534,7 @@ struct NotchView: View {
         let open = notch.expanded
         let peek = store.speaking || notch.mutedFlash || notch.ready
         let live = open || peek
-        let spring = Animation.spring(duration: 0.45, bounce: 0.3)
+        let spring = Animation.spring(duration: 0.28, bounce: 0.18)
         ZStack(alignment: .top) {
             ZStack(alignment: .top) {
                 // Closed, while playing: badge left of the notch, bars right. Nothing to click.
@@ -555,7 +563,7 @@ struct NotchView: View {
                 .padding(.top, notch.geo.height + 6)
                 .opacity(open ? 1 : 0)
                 .environment(\.animateVoice, open)
-                .animation(open ? .easeOut(duration: 0.2).delay(0.12) : .easeOut(duration: 0.1), value: open)
+                .animation(open ? .easeOut(duration: 0.14).delay(0.04) : .easeOut(duration: 0.08), value: open)
             }
             .frame(width: body.width, height: body.height, alignment: .top)
             .padding(.horizontal, notch.flare)
@@ -576,7 +584,7 @@ struct NotchView: View {
         .animation(spring, value: open)
         .animation(spring, value: store.speaking)
         .animation(spring, value: notch.mutedFlash)
-        .animation(.spring(duration: 0.3, bounce: 0.45), value: notch.hover)
+        .animation(.spring(duration: 0.2, bounce: 0.35), value: notch.hover)
     }
 }
 
@@ -680,6 +688,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Hover is read from the pointer position: the notch window changes size under the
         // pointer, which tracking areas miss. Needs no permission.
         Timer.scheduledTimer(withTimeInterval: 1.0 / 20, repeats: true) { [weak self] _ in self?.tickNotch() }
+        // Pointer moves update hover and click-through at once, so the first click on the island lands.
+        // Only near the notch: elsewhere the 20 Hz timer is enough, and moves are frequent.
+        NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved]) { [weak self] _ in self?.pointerMoved() }
+        NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved]) { [weak self] e in self?.pointerMoved(); return e }
         let nc = NotificationCenter.default
         nc.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             self?.notch.geo = .current()
@@ -716,6 +728,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         notch.expanded = open
         notch.hover = false
         if haptic { playHaptic() }
+    }
+
+    private var pointerWasNear = false
+    func pointerMoved() {
+        let near = notchPanel.frame.insetBy(dx: -40, dy: -40).contains(NSEvent.mouseLocation)
+        if near || pointerWasNear { tickNotch() }  // one more tick on the way out, to clear hover
+        pointerWasNear = near
     }
 
     func tickNotch() {
