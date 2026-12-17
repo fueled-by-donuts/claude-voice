@@ -34,6 +34,10 @@ LAST_DIR = os.path.join(HOME, "tts-cache")       # last.json + last.mp3: the rep
 VOICE_FILE = os.path.join(HOME, "tts-voice")    # written by the Claude Voice menu bar app
 
 
+def muted():
+    return os.path.exists(MUTE)
+
+
 def voice_id():
     try:
         return open(VOICE_FILE).read().strip() or VOICE_ID
@@ -71,7 +75,10 @@ def elevenlabs_key():
 
 
 def elevenlabs_audio(text):
-    """MP3 bytes from ElevenLabs, or None (no key, offline, quota) so `say` takes over."""
+    """MP3 bytes from ElevenLabs, or None (no key, offline, quota, muted) so `say` takes over.
+    Muted means no request at all: checked here, at the one place every caller goes through."""
+    if muted():
+        return None
     voice = voice_id()
     key = elevenlabs_key()
     if voice == "say" or not key:
@@ -260,6 +267,8 @@ def play(text, cwd, audio_path, started, link=None):
 def speak(text, cwd, started=None):
     """Runs detached."""
     started = started or time.time()
+    if muted():  # muted between the reply and now: spend nothing, keep the last reply as it was
+        return
     audio = elevenlabs_audio(text)  # fetched before the lock, so it overlaps another reply playing
     save_last(text, cwd, audio)
     if not audio:
@@ -302,7 +311,7 @@ def read_aloud(text, cwd, title, link=None):
     fetched = {}
 
     def fetch(i):
-        fetched[i] = elevenlabs_audio(parts[i])
+        fetched[i] = None if muted() else elevenlabs_audio(parts[i])
 
     with open(LOCK, "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -337,6 +346,8 @@ def read_aloud(text, cwd, title, link=None):
 def replay():
     """Play the last reply again (the app's Replay button), in the voice chosen now."""
     started = time.time()
+    if muted():
+        return
     try:
         last = json.load(open(os.path.join(LAST_DIR, "last.json")))
     except (OSError, ValueError):
@@ -381,6 +392,8 @@ def preview():
     """Play a short sample of the chosen voice (the menu bar app runs this when the voice changes).
     Each sample is cached by its text, so switching back and forth costs no credits."""
     started = time.time()
+    if muted():
+        return
     voice = voice_id()
     line = preview_line(voice)
     if voice == "say":

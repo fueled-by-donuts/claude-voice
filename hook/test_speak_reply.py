@@ -17,6 +17,7 @@ spec = importlib.util.spec_from_file_location("hook", os.path.join(HERE, "speak-
 hook = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(hook)
 
+REAL_AUDIO = hook.elevenlabs_audio  # the real fetch, before Base stubs it, for the no-request test
 LONG = "4"  # seconds a fake reply "plays"; Stop must end it long before this
 
 
@@ -172,6 +173,43 @@ class ReplayButton(Base):
 
 class Muted(Base):
     """Muted means: don't play and don't spend credits, but still show what would have played."""
+
+    def test_muted_sends_no_request_at_all(self):
+        import urllib.request
+        sent = []
+        old = urllib.request.urlopen, hook.elevenlabs_key
+        urllib.request.urlopen = lambda *a, **k: sent.append(a) or (_ for _ in ()).throw(OSError("stub"))
+        hook.elevenlabs_key = lambda: "sk-test"
+        try:
+            open(hook.VOICE_FILE, "w").write("abc")
+            open(hook.MUTE, "w").close()
+            self.assertIsNone(REAL_AUDIO("hello"))
+            self.assertEqual(sent, [], "called ElevenLabs while muted")
+            os.remove(hook.MUTE)
+            REAL_AUDIO("hello")
+            self.assertEqual(len(sent), 1, "the stub should see a request when not muted")
+        finally:
+            urllib.request.urlopen, hook.elevenlabs_key = old
+
+    def test_muted_after_the_reply_arrives_fetches_nothing(self):
+        open(hook.MUTE, "w").close()
+        hook.speak("Hello there.", "/p/acme-shop")
+        hook.replay()
+        hook.preview()
+        self.assertEqual(self.fetches, [], "spent credits while muted")
+
+    def test_muting_mid_read_aloud_fetches_no_more_parts(self):
+        self.addCleanup(setattr, hook, "PART_CHARS", hook.PART_CHARS)
+        hook.PART_CHARS = 40
+        text = " ".join(f"Sentence number {i} is here." for i in range(8))
+        t = threading.Thread(target=hook.read_aloud, args=(text, "/p/acme-shop", "Story"))
+        t.start()
+        time.sleep(0.3)
+        open(hook.MUTE, "w").close()
+        n = len(self.fetches)
+        hook.stop()
+        t.join(10)
+        self.assertLessEqual(len(self.fetches), n, "fetched another part after mute")
 
     def run_main(self, argv, stdin):
         import io, sys
