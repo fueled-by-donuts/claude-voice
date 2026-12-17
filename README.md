@@ -21,25 +21,31 @@ macOS 14 or later, Xcode command line tools (`swiftc`), Python 3. An ElevenLabs 
 
 ## Install
 
+Paste this into Claude Code:
+
+```
+Set up https://github.com/fueled-by-donuts/claude-voice for me: clone it to ~/claude-voice and run ./install.sh
+```
+
+Or run it yourself:
+
 ```sh
-git clone https://github.com/fueled-by-donuts/claude-voice
-cd claude-voice
-./install.sh
+git clone https://github.com/fueled-by-donuts/claude-voice ~/claude-voice
+~/claude-voice/install.sh
 ```
 
-`install.sh` links the hook files into `~/.claude/hooks` and builds `~/Applications/Claude Voice.app`, which starts at login. Set `BUNDLE_ID` to use your own bundle id.
+`install.sh` does the whole setup and is safe to run again:
 
-Then register the Stop hook in `~/.claude/settings.json`:
+1. Links the hook, the voice list and a `read-aloud` skill into `~/.claude`. Edits to the clone are live.
+2. Registers the Stop hook in `~/.claude/settings.json`, keeping a backup and any hooks you already have.
+3. Builds `~/Applications/Claude Voice.app` and starts it at login. Set `BUNDLE_ID` to use your own bundle id.
+4. Tells you whether an ElevenLabs key is set.
 
-```json
-{
-  "hooks": {
-    "Stop": [
-      { "hooks": [{ "type": "command", "command": "python3 ~/.claude/hooks/speak-reply.py", "timeout": 10 }] }
-    ]
-  }
-}
-```
+Your next reply is read out loud. To remove everything: `~/claude-voice/uninstall.sh`.
+
+## Ask Claude to talk to you
+
+The `read-aloud` skill lets Claude read anything to you in full: "read me that doc", "tell me a bedtime story", "say the summary out loud". It plays in the island, marked as requested by that session.
 
 ### ElevenLabs
 
