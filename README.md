@@ -19,6 +19,8 @@ Hear Claude Code's replies out loud on a Mac, and see what's playing in the notc
 
 macOS 14 or later, Xcode command line tools (`swiftc`), Python 3. An ElevenLabs API key is optional.
 
+Windows 10 or 11 is supported too, with Python 3 (see [Windows](#windows)).
+
 ## Install
 
 Paste this into Claude Code:
@@ -42,6 +44,21 @@ git clone https://github.com/fueled-by-donuts/claude-voice ~/claude-voice
 4. Tells you whether an ElevenLabs key is set.
 
 Your next reply is read out loud. To remove everything: `~/claude-voice/uninstall.sh`.
+
+## Windows
+
+Needs Python 3.8+ from python.org or `winget install Python.Python.3.12` (with "tcl/tk and IDLE", the default, for the island) and Claude Code. Windows has no notch, so the island is a pill at the top centre of the main screen. It is a tkinter app with no packages to install.
+
+```powershell
+git clone https://github.com/fueled-by-donuts/claude-voice $HOME\claude-voice
+powershell -ExecutionPolicy Bypass -File $HOME\claude-voice\windows\install.ps1
+```
+
+`install.ps1` copies the hook and the `read-aloud` skill into `~\.claude` (run it again after updating the clone), registers the Stop hook in `~\.claude\settings.json` in exec form (Python path plus script, no shell involved), and starts the island at login. Remove everything with `windows\uninstall.ps1`.
+
+- **Voice:** without an ElevenLabs key, replies use the Windows voice (SAPI). Store a key with `cmdkey /generic:elevenlabs /user:elevenlabs /pass:YOUR_KEY`, or set `ELEVENLABS_API_KEY`.
+- **Mute:** the Mute button, or create and delete `~\.claude\tts-off`.
+- **Differences from the Mac app:** no loudness-driven bars (they move on their own while it speaks), no swirl or haptics, and no link back to a T3 Code thread. The Windows port has been tested only by its unit tests; it has not been run on a Windows machine yet.
 
 ## Ask Claude to talk to you
 

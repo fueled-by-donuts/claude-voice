@@ -1,12 +1,13 @@
 """Tests for speak-reply.py: what each Claude Voice button does to playback.
 
 Run: python3 hook/test_speak_reply.py
-Players are real processes (`sleep` stands in for afplay and say) so Stop is tested
-against something actually running. ElevenLabs is stubbed; no credits are spent.
+Players are real processes (a Python sleep stands in for afplay, say and their Windows
+equivalents, so the suite runs on both) so Stop is tested against something actually running. ElevenLabs is stubbed; no credits are spent.
 """
 import importlib.util
 import json
 import os
+import sys
 import tempfile
 import threading
 import time
@@ -21,6 +22,11 @@ REAL_AUDIO = hook.elevenlabs_audio  # the real fetch, before Base stubs it, for 
 LONG = "4"  # seconds a fake reply "plays"; Stop must end it long before this
 
 
+def sleeper(seconds):
+    """A stand-in player: reads stdin to the end (like `say -f -`), then 'plays' for a while."""
+    return [sys.executable, "-c", f"import sys, time; sys.stdin.read() if not sys.stdin.isatty() else 0; time.sleep({seconds})"]
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
@@ -30,8 +36,8 @@ class Base(unittest.TestCase):
                                PLAYERS="players", USER_VOICES="my-voices.json",
                                DEFAULT_VOICES="default-voices.json").items():
             setattr(hook, name, os.path.join(d, path))
-        hook.player_cmd = lambda path: ["/bin/sleep", LONG]
-        hook.say_cmd = lambda: ["/bin/sh", "-c", f"cat >/dev/null; exec /bin/sleep {LONG}"]
+        hook.player_cmd = lambda path: [sys.executable, "-c", f"import time; time.sleep({LONG})"]
+        hook.say_cmd = lambda: sleeper(LONG)
         hook.loudness = lambda path: [0.5]
         self.fetches = []
 
@@ -212,7 +218,7 @@ class Muted(Base):
         self.assertLessEqual(len(self.fetches), n, "fetched another part after mute")
 
     def run_main(self, argv, stdin):
-        import io, sys
+        import io
         old = sys.argv, sys.stdin
         sys.argv, sys.stdin = ["speak-reply.py"] + argv, io.StringIO(stdin)
         try:
@@ -282,7 +288,7 @@ class ReadAloud(Base):
         return " ".join(f"Sentence number {i} of the story goes on for a little while." for i in range(sentences))
 
     def test_long_text_is_read_in_full_in_parts(self):
-        hook.player_cmd = lambda path: ["/bin/sleep", "0.05"]
+        hook.player_cmd = lambda path: [sys.executable, "-c", "import time; time.sleep(0.05)"]
         text = self.story(400)  # ~25k characters, far past the 600 a reply is cut to
         hook.read_aloud(text, "/p", "Bedtime story")
         spoken = "".join(t for _, t in self.fetches)
@@ -326,10 +332,99 @@ class ReadAloud(Base):
         self.assertFalse(self.speaking_flag())
 
     def test_a_reply_does_not_replace_the_last_reply_for_replay(self):
-        hook.player_cmd = lambda path: ["/bin/sleep", "0.05"]
+        hook.player_cmd = lambda path: [sys.executable, "-c", "import time; time.sleep(0.05)"]
         hook.speak("the reply", "/p")
         hook.read_aloud(self.story(3), "/p", "Story")
         self.assertEqual(json.load(open(os.path.join(hook.LAST_DIR, "last.json")))["text"], "the reply")
+
+
+class Portable(Base):
+    """The parts that differ between macOS and Windows, run on whichever OS this is."""
+
+    def test_windows_paths_are_read_as_their_last_name(self):
+        text = hook.clean("Edit C:\\Users\\jp\\proj\\app.py and \\\\server\\share\\notes.txt next.")
+        self.assertEqual(text, "Edit app.py and notes.txt next.")
+
+    def test_a_windows_project_folder_keeps_its_name(self):
+        hook.mark_origin("C:\\Users\\jp\\proj\\acme-shop\\", False)
+        label = json.load(open(hook.ORIGIN))["project"]
+        # On Windows os.path splits backslashes; elsewhere the whole string is one name.
+        self.assertEqual(label, "acme-shop" if hook.WINDOWS else "C:\\Users\\jp\\proj\\acme-shop")
+
+    def test_temp_audio_can_be_opened_by_name_while_it_exists_and_is_removed_after(self):
+        with hook.temp_audio(b"abc") as path:
+            self.assertEqual(open(path, "rb").read(), b"abc")
+        self.assertFalse(os.path.exists(path))
+
+    def test_replace_file_overwrites_an_existing_file(self):
+        a, b = os.path.join(self.dir, "a"), os.path.join(self.dir, "b")
+        open(a, "w").write("new")
+        open(b, "w").write("old")
+        hook.replace_file(a, b)
+        self.assertEqual(open(b).read(), "new")
+
+    def test_the_lock_makes_a_second_holder_wait(self):
+        order = []
+        with open(hook.LOCK, "w") as first:
+            hook.lock_exclusive(first)
+
+            def second():
+                with open(hook.LOCK, "w") as f:
+                    hook.lock_exclusive(f)
+                    order.append("second")
+            t = self.start(second)
+            time.sleep(0.3)
+            order.append("first released")
+        t.join(3)
+        self.assertEqual(order, ["first released", "second"])
+
+    def test_the_key_can_come_from_the_environment(self):
+        os.environ["ELEVENLABS_API_KEY"] = " sk-from-env "
+        self.addCleanup(os.environ.pop, "ELEVENLABS_API_KEY", None)
+        self.assertEqual(hook.elevenlabs_key(), "sk-from-env")
+
+    def test_non_ascii_text_survives_the_trip_to_the_worker(self):
+        import subprocess
+        out = subprocess.run([sys.executable, "-c",
+                              "import sys; sys.stdin.reconfigure(encoding='utf-8'); print(len(sys.stdin.read()))"],
+                             input="Привет, мир".encode("utf-8"), capture_output=True)
+        self.assertEqual(out.stdout.strip(), b"11")
+
+    def test_worker_is_started_detached_with_a_stdin_pipe(self):
+        w = hook.spawn_detached([sys.executable, "-c", "import sys; sys.exit(0 if sys.stdin.read() == 'hi' else 1)"])
+        w.stdin.write(b"hi")
+        w.stdin.close()
+        self.assertEqual(w.wait(5), 0)
+
+
+@unittest.skipUnless(hook.WINDOWS, "Windows only")
+class OnWindows(Base):
+    """Checked on a Windows machine or the Windows CI job, never on macOS."""
+
+    def test_the_key_is_read_from_credential_manager(self):
+        import subprocess
+        subprocess.run(["cmdkey", "/generic:claude-voice-test", "/user:claude-voice", "/pass:s3cret-Key"],
+                       check=True, capture_output=True)
+        self.addCleanup(subprocess.run, ["cmdkey", "/delete:claude-voice-test"], capture_output=True)
+        self.assertEqual(hook.windows_credential("claude-voice-test"), "s3cret-Key")
+
+    def test_a_missing_credential_is_an_empty_key(self):
+        self.assertEqual(hook.windows_credential("claude-voice-no-such-entry"), "")
+
+    def test_the_windows_voice_reads_utf8_from_stdin(self):
+        import subprocess
+        quiet = hook.SAPI_SCRIPT.replace("(New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak(",
+            "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.SetOutputToNull(); $s.Speak(")
+        cmd = hook.say_cmd()[:-1] + [quiet]
+        done = subprocess.run(cmd, input="Привет, мир. Bonjour, où êtes-vous?".encode("utf-8"),
+                              capture_output=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr.decode(errors="replace"))
+
+    def test_a_player_started_with_the_detached_flags_still_gets_its_stdin(self):
+        w = hook.spawn_detached([sys.executable, "-c", "import sys; sys.exit(0 if sys.stdin.read() == 'hi' else 1)"])
+        w.stdin.write(b"hi")
+        w.stdin.close()
+        self.assertEqual(w.wait(10), 0)
 
 
 if __name__ == "__main__":
