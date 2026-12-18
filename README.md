@@ -1,11 +1,24 @@
 # Claude Voice
 
-Hear Claude Code's replies out loud on a Mac, and see what's playing in the notch.
+Hear Claude Code's replies out loud, see what's playing, and jump back to the session that said it. For macOS and Windows.
+
+| | Mac | Windows 10/11 |
+|---|---|---|
+| Spoken replies | ElevenLabs, or the macOS voice | ElevenLabs, or the Windows voice |
+| Display | Notch island, or a floating pill | Floating pill at the top centre |
+| Jump to the session | Yes | Yes |
+| Works with | T3 Code, Claude desktop app | T3 Code, Claude desktop app |
+
+Linux is not supported. The Windows version has been tested only by its unit tests, not yet on a Windows machine.
+
+**Jump back to the session.** Several sessions can be running at once, and a voice alone doesn't say which one is talking. The island shows the session's name, and clicking the name opens that session: its thread in T3 Code, or its session in the Claude desktop app. Sessions started from a plain terminal have no window to open, so the name is not clickable there.
+
+**Two designs.** On a MacBook the island grows out of the notch like the Dynamic Island. On any Mac or PC the floating pill does the same job in a small rounded bar, with the same controls. Both show the session, the voice, Stop, Replay and Mute.
 
 ![The notch island: a reply from a project called acme-shop opens it with voice bars; a click opens the controls; the voice menu lists the voices with Kate checked; right-clicking the badge shows the Voice animation menu with Bars checked and Swirl as the other choice; a read-aloud titled "Bedtime story" plays, marked "Requested by acme-shop"; a reply that arrives while muted shows a red muted icon and shakes.](docs/demo.gif)
 
 - **A Stop hook** (`hook/speak-reply.py`) reads each final reply aloud with ElevenLabs, or the built-in macOS voice if there's no key or no network. Code blocks, tables, links and paths are stripped first; replies are cut at 600 characters.
-- **An app** (`app/`) shows what's playing in a Dynamic Island-style panel around the MacBook notch, plus an optional floating pill and a menu bar item.
+- **An app** shows what's playing: on the Mac (`app/`) a Dynamic Island-style panel around the MacBook notch, plus an optional floating pill and a menu bar item; on Windows (`windows/`) the floating pill.
   - While something plays, the island is open: source, voice, level bars that move with the voice (or a swirl; right-click the island to switch), Stop, Replay, Mute, voice picker, and a link back to the session it came from: its T3 Code thread, or its session in the Claude desktop app.
   - When it ends, the island folds to a small badge for five minutes, then hides.
   - While muted, nothing is fetched or played, but the island still shows what tried to play and shakes once.
