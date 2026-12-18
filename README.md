@@ -49,16 +49,26 @@ Your next reply is read out loud. To remove everything: `~/claude-voice/uninstal
 
 Needs Python 3.8+ from python.org or `winget install Python.Python.3.12` (with "tcl/tk and IDLE", the default, for the island) and Claude Code. Windows has no notch, so the island is a pill at the top centre of the main screen. It is a tkinter app with no packages to install.
 
+Until the Windows port is merged it lives on the `windows-port` branch. In Claude Code, or in the Code tab of the Claude desktop app, paste:
+
+```
+Set up the windows-port branch of https://github.com/fueled-by-donuts/claude-voice for me: clone it to ~/claude-voice and run windows\install.ps1
+```
+
+Or run it yourself, with git:
+
 ```powershell
-git clone https://github.com/fueled-by-donuts/claude-voice $HOME\claude-voice
+git clone -b windows-port https://github.com/fueled-by-donuts/claude-voice $HOME\claude-voice
 powershell -ExecutionPolicy Bypass -File $HOME\claude-voice\windows\install.ps1
 ```
+
+Or without git: download [windows-port.zip](https://github.com/fueled-by-donuts/claude-voice/archive/refs/heads/windows-port.zip), unzip it, and run `powershell -ExecutionPolicy Bypass -File <unzipped folder>\windows\install.ps1`.
 
 `install.ps1` copies the hook and the `read-aloud` skill into `~\.claude` (run it again after updating the clone), registers the Stop hook in `~\.claude\settings.json` in exec form (Python path plus script, no shell involved), and starts the island at login. Remove everything with `windows\uninstall.ps1`.
 
 - **Voice:** without an ElevenLabs key, replies use the Windows voice (SAPI). Store a key with `cmdkey /generic:elevenlabs /user:elevenlabs /pass:YOUR_KEY`, or set `ELEVENLABS_API_KEY`.
 - **Mute:** the Mute button, or create and delete `~\.claude\tts-off`.
-- **Differences from the Mac app:** no loudness-driven bars (they move on their own while it speaks), and no swirl or haptics. Clicking the name in the open pill jumps to the session it came from, as on the Mac. The Windows port has been tested only by its unit tests; it has not been run on a Windows machine yet.
+- **Differences from the Mac app:** no loudness-driven bars (they move on their own while it speaks), and no swirl or haptics. Clicking the name in the open pill jumps to the session it came from, as on the Mac. GitHub Actions installs it on Windows, runs the hook from the settings entry and uninstalls it. Nobody has yet heard it play on a Windows PC or seen the island there.
 
 ## Claude desktop app
 
