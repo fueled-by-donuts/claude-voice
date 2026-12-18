@@ -6,7 +6,7 @@ Hear Claude Code's replies out loud on a Mac, and see what's playing in the notc
 
 - **A Stop hook** (`hook/speak-reply.py`) reads each final reply aloud with ElevenLabs, or the built-in macOS voice if there's no key or no network. Code blocks, tables, links and paths are stripped first; replies are cut at 600 characters.
 - **An app** (`app/`) shows what's playing in a Dynamic Island-style panel around the MacBook notch, plus an optional floating pill and a menu bar item.
-  - While something plays, the island is open: source, voice, level bars that move with the voice (or a swirl; right-click the island to switch), Stop, Replay, Mute, voice picker, and a link back to the T3 Code thread it came from.
+  - While something plays, the island is open: source, voice, level bars that move with the voice (or a swirl; right-click the island to switch), Stop, Replay, Mute, voice picker, and a link back to the session it came from: its T3 Code thread, or its session in the Claude desktop app.
   - When it ends, the island folds to a small badge for five minutes, then hides.
   - While muted, nothing is fetched or played, but the island still shows what tried to play and shakes once.
 - **Read-aloud**: an agent can have any text read in full, not cut to a reply's length, shown as "Requested by" its session:
@@ -58,7 +58,11 @@ powershell -ExecutionPolicy Bypass -File $HOME\claude-voice\windows\install.ps1
 
 - **Voice:** without an ElevenLabs key, replies use the Windows voice (SAPI). Store a key with `cmdkey /generic:elevenlabs /user:elevenlabs /pass:YOUR_KEY`, or set `ELEVENLABS_API_KEY`.
 - **Mute:** the Mute button, or create and delete `~\.claude\tts-off`.
-- **Differences from the Mac app:** no loudness-driven bars (they move on their own while it speaks), no swirl or haptics, and no link back to a T3 Code thread. The Windows port has been tested only by its unit tests; it has not been run on a Windows machine yet.
+- **Differences from the Mac app:** no loudness-driven bars (they move on their own while it speaks), and no swirl or haptics. Clicking the name in the open pill jumps to the session it came from, as on the Mac. The Windows port has been tested only by its unit tests; it has not been run on a Windows machine yet.
+
+## Claude desktop app
+
+Sessions started in the Claude desktop app (Mac or Windows) work the same way: the hook finds the app's own record of the session and writes a `claude://code/continue?session=local_…` link, so clicking the island's title opens that session. Terminal sessions have no link, and the title does nothing.
 
 ## Ask Claude to talk to you
 

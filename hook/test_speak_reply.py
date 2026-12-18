@@ -5,6 +5,7 @@ Players are real processes (a Python sleep stands in for afplay, say and their W
 equivalents, so the suite runs on both) so Stop is tested against something actually running. ElevenLabs is stubbed; no credits are spent.
 """
 import importlib.util
+import io
 import json
 import os
 import sys
@@ -279,6 +280,88 @@ class ProjectLabel(Base):
         hook.thread_title = lambda: "some title"
         hook.mark_origin("/Users/x/.t3/projects/acme-shop", False)
         self.assertEqual(json.load(open(hook.ORIGIN))["project"], "acme-shop")
+
+
+class DesktopLink(Base):
+    """Replies from the Claude desktop app link back to that app's session, not a T3 Code thread."""
+
+    def setUp(self):
+        super().setUp()
+        self.sessions = os.path.join(self.dir, "claude-code-sessions")
+        hook.desktop_session_dirs = lambda: [self.sessions]
+        self._env = dict(os.environ)
+        self._spawn = hook.spawn_detached
+        for k in ("T3CODE_THREAD_ID", "CLAUDE_CODE_SESSION_ID"):
+            os.environ.pop(k, None)
+
+    def tearDown(self):
+        hook.spawn_detached = self._spawn
+        os.environ.clear()
+        os.environ.update(self._env)
+
+    def record(self, app_id, cli_id):
+        folder = os.path.join(self.sessions, "account", "org")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, f"{app_id}.json"), "w") as f:
+            json.dump({"sessionId": app_id, "cliSessionId": cli_id}, f)
+
+    def test_a_desktop_session_opens_through_its_app_session_id(self):
+        self.record("local_aaa-111", "cli-1")
+        self.record("local_bbb-222", "cli-2")
+        self.assertEqual(hook.origin_link("cli-2"), "claude://code/continue?session=local_bbb-222")
+
+    def test_a_terminal_session_has_no_link(self):
+        self.record("local_aaa-111", "cli-1")
+        self.assertIsNone(hook.origin_link("not-in-the-app"))
+        self.assertIsNone(hook.origin_link(None))
+
+    def test_no_desktop_app_means_no_link_and_no_error(self):
+        self.assertIsNone(hook.origin_link("cli-1"))
+
+    def test_a_broken_record_is_skipped(self):
+        folder = os.path.join(self.sessions, "a", "b")
+        os.makedirs(folder)
+        open(os.path.join(folder, "local_bad.json"), "w").write("{nope")
+        self.record("local_ok-1", "cli-1")
+        self.assertEqual(hook.origin_link("cli-1"), "claude://code/continue?session=local_ok-1")
+
+    def test_read_aloud_finds_its_session_from_the_environment(self):
+        self.record("local_ccc-333", "cli-3")
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "cli-3"
+        self.assertEqual(hook.origin_link(), "claude://code/continue?session=local_ccc-333")
+
+    def test_a_t3_code_thread_wins_over_the_desktop_lookup(self):
+        self.record("local_aaa-111", "cli-1")
+        os.environ["T3CODE_THREAD_ID"] = "thread-1"
+        link = hook.origin_link("cli-1")
+        self.assertTrue(link is None or link.startswith("t3code://"))
+
+    def test_the_island_gets_the_link_in_the_origin_file(self):
+        hook.mark_origin("/Users/x/proj", False, link="claude://code/continue?session=local_aaa-111")
+        self.assertEqual(json.load(open(hook.ORIGIN))["link"], "claude://code/continue?session=local_aaa-111")
+
+    def test_a_muted_reply_still_carries_the_link(self):
+        hook.note_muted("/Users/x/proj", link="claude://code/continue?session=local_aaa-111")
+        self.assertEqual(json.load(open(hook.ORIGIN))["link"], "claude://code/continue?session=local_aaa-111")
+
+    def test_the_hook_hands_the_link_to_its_worker(self):
+        self.record("local_ddd-444", "cli-4")
+        spawned = []
+
+        class Worker:
+            class stdin:
+                write = staticmethod(lambda b: None)
+                close = staticmethod(lambda: None)
+        hook.spawn_detached = lambda args: spawned.append(args) or Worker
+        payload = json.dumps({"last_assistant_message": "Hello there.", "cwd": "/Users/x/proj", "session_id": "cli-4"})
+        old_stdin, old_argv = sys.stdin, sys.argv
+        try:
+            sys.stdin = io.StringIO(payload)
+            sys.argv = ["speak-reply.py"]
+            hook.main()
+        finally:
+            sys.stdin, sys.argv = old_stdin, old_argv
+        self.assertEqual(spawned[0][-1], "claude://code/continue?session=local_ddd-444")
 
 
 class ReadAloud(Base):

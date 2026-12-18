@@ -14,6 +14,7 @@ Read any text in full (a story, a doc), shown as requested by this session:
     speak-reply.py --say "Title" < text.md     (returns at once; Stop ends it)
 """
 import contextlib
+import glob
 import hashlib
 import json
 import os
@@ -193,14 +194,48 @@ def elevenlabs_audio(text):
         return None
 
 
-def origin_link():
-    """t3code:// link to the T3 Code thread this reply came from, or None outside T3 Code."""
-    thread = os.environ.get("T3CODE_THREAD_ID")
-    try:
-        env = open(os.path.expanduser("~/.t3/userdata/environment-id"), encoding="utf-8").read().strip()
-    except OSError:
+def desktop_session_dirs():
+    """Folders where the Claude desktop app keeps one record per Code session."""
+    if WINDOWS:
+        roots = [os.path.join(os.environ.get("APPDATA", ""), "Claude")]
+        # the Microsoft Store package keeps %APPDATA% inside its own folder
+        roots += glob.glob(os.path.join(os.environ.get("LOCALAPPDATA", ""), "Packages", "Claude_*",
+                                        "LocalCache", "Roaming", "Claude"))
+    else:
+        roots = [os.path.expanduser("~/Library/Application Support/Claude")]
+    return [os.path.join(r, "claude-code-sessions") for r in roots]
+
+
+def desktop_session_link(session_id):
+    """claude:// link that opens this Claude Code session in the Claude desktop app, or None.
+    The hook knows the CLI's session id; the app names the same session `local_<uuid>` in its
+    own record, which says which CLI session it wraps."""
+    if not session_id:
         return None
-    return f"t3code://threads/{env}/{thread}" if thread and env else None
+    for root in desktop_session_dirs():
+        for path in glob.glob(os.path.join(root, "*", "*", "local_*.json")):
+            try:
+                with open(path, encoding="utf-8") as f:
+                    record = json.load(f)
+            except (OSError, ValueError):
+                continue
+            if isinstance(record, dict) and record.get("cliSessionId") == session_id:
+                app_id = record.get("sessionId") or os.path.basename(path)[:-5]
+                return f"claude://code/continue?session={app_id}"
+    return None
+
+
+def origin_link(session_id=None):
+    """Link to the session this reply came from, so the island can jump back to it: the T3 Code
+    thread, or the Claude desktop app's session. None for a terminal session, which has no link."""
+    thread = os.environ.get("T3CODE_THREAD_ID")
+    if thread:
+        try:
+            env = open(os.path.expanduser("~/.t3/userdata/environment-id"), encoding="utf-8").read().strip()
+        except OSError:
+            return None
+        return f"t3code://threads/{env}/{thread}" if env else None
+    return desktop_session_link(session_id or os.environ.get("CLAUDE_CODE_SESSION_ID"))
 
 
 LEVEL_HZ = 30  # loudness samples per second, for the menu bar app's level bars
@@ -390,23 +425,23 @@ def play(text, cwd, audio_path, started, link=None):
             mark_origin(cwd, False, link=link)
 
 
-def speak(text, cwd, started=None):
+def speak(text, cwd, started=None, link=None):
     """Runs detached."""
     started = started or time.time()
     if muted():  # muted between the reply and now: spend nothing, keep the last reply as it was
         return
     audio = elevenlabs_audio(text)  # fetched before the lock, so it overlaps another reply playing
-    save_last(text, cwd, audio)
+    save_last(text, cwd, audio, link)
     if not audio:
-        return play(text, cwd, None, started)
+        return play(text, cwd, None, started, link)
     with temp_audio(audio) as path:
-        play(text, cwd, path, started)
+        play(text, cwd, path, started, link)
 
 
-def note_muted(cwd, extra=None):
+def note_muted(cwd, extra=None, link=None):
     """Muted: nothing is fetched or played, but the island still shows what would have played,
     shaking once, so the user sees that Claude Voice is running and only muted."""
-    mark_origin(cwd, False, extra={"mutedAttempt": time.time(), **(extra or {})})
+    mark_origin(cwd, False, link=link, extra={"mutedAttempt": time.time(), **(extra or {})})
 
 
 PART_CHARS = 2500  # per ElevenLabs request: the first part starts fast, and Stop lands between parts
@@ -563,17 +598,19 @@ def main():
         worker.stdin.close()
         return
     if sys.argv[1:2] == ["--worker"]:
-        return speak(sys.stdin.read(), sys.argv[2] if len(sys.argv) > 2 else "")
+        return speak(sys.stdin.read(), sys.argv[2] if len(sys.argv) > 2 else "",
+                     link=sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else None)
     payload = json.load(sys.stdin)
     text = clean(payload.get("last_assistant_message") or "")
     if sys.argv[1:] == ["--print"]:
         return print(text)
     if not text:
         return
+    link = origin_link(payload.get("session_id"))
     if os.path.exists(MUTE):
-        return note_muted(payload.get("cwd") or os.getcwd())
+        return note_muted(payload.get("cwd") or os.getcwd(), link=link)
     worker = spawn_detached(
-        [sys.executable, os.path.abspath(__file__), "--worker", payload.get("cwd") or os.getcwd()])
+        [sys.executable, os.path.abspath(__file__), "--worker", payload.get("cwd") or os.getcwd(), link or ""])
     worker.stdin.write(text.encode())
     worker.stdin.close()
 

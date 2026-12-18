@@ -6,7 +6,7 @@ Like the Mac app it talks to the hook only through files in ~/.claude (override 
   tts-voice            ElevenLabs voice id, or "say" for the Windows voice
   tts-voices.json      your voice list; if absent, hooks/tts-voices.json
   tts-cache/last.json  the last reply, which Replay plays again
-  tts-origin.json      written by the hook: project, speaking, kind, title, part, parts, levels, mutedAttempt
+  tts-origin.json      written by the hook: link, project, speaking, kind, title, part, parts, levels, mutedAttempt
 Behaviour: hidden while idle; open (source, voice, bars, Stop, Replay, Mute) while something plays;
 a small badge for five minutes after it ends; click it to open the controls; a reply that arrives
 while muted shows a red "Muted" and shakes once. Right-click for Quit.
@@ -97,6 +97,7 @@ class Store:
         self.muted = False
         self.voice_id = self.voices[0]["id"]
         self.project = None
+        self.link = None
         self.kind = "reply"
         self.title = None
         self.part = self.parts = 0
@@ -117,6 +118,7 @@ class Store:
             self.voice_id = self.voices[0]["id"]
         info = read_json(ORIGIN)
         self.project = info.get("project")
+        self.link = info.get("link")
         self.kind = info.get("kind", "reply")
         self.title = info.get("title")
         self.part, self.parts = info.get("part", 0), info.get("parts", 0)
@@ -249,6 +251,14 @@ class Island:
             if x0 <= event.x <= x1 and y0 <= event.y <= y1:
                 return action(event)
 
+    def go_to_origin(self, _event):
+        link = self.store.link
+        if link and link.startswith(("claude://", "t3code://")):
+            try:
+                os.startfile(link)
+            except OSError:
+                pass
+
     def menu(self, event):
         m = tk.Menu(self.root, tearoff=0)
         m.add_command(label="Quit Claude Voice", command=self.root.destroy)
@@ -326,7 +336,10 @@ class Island:
         self.badge(H / 2, cy, H * 0.3)
         left = H + S(4)
         first = st.title if st.kind == "request" and st.title else (st.project or "Claude")
-        c.create_text(left, cy - S(10), anchor="w", text=first[:26], fill=FG, font=(FONT, 10, "bold"))
+        name = c.create_text(left, cy - S(10), anchor="w", text=first[:26], fill=FG, font=(FONT, 10, "bold"))
+        if st.link:  # a click on the name opens the session it came from
+            nx0, ny0, nx1, ny1 = c.bbox(name)
+            self.hits.append((nx0, ny0, nx1, ny1, self.go_to_origin))
         second = voice_label(st.voice) + "  ▾"
         if st.kind == "request" and st.parts > 1:
             second = f"Part {st.part} of {st.parts} · " + second
