@@ -504,8 +504,7 @@ class OnWindows(Base):
         import subprocess
         quiet = hook.SAPI_SCRIPT.replace("(New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak(",
             "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.SetOutputToNull(); $s.Speak(")
-        cmd = hook.say_cmd()[:-1] + [quiet]
-        done = subprocess.run(cmd, input="Привет, мир. Bonjour, où êtes-vous?".encode("utf-8"),
+        done = subprocess.run(hook.sapi_cmd(quiet), input="Привет, мир. Bonjour, où êtes-vous?".encode("utf-8"),
                               capture_output=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr.decode(errors="replace"))
 

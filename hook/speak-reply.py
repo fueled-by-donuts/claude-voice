@@ -343,11 +343,12 @@ def player_cmd(audio_path):
     return ["/usr/bin/afplay", audio_path]
 
 
+def sapi_cmd(script=SAPI_SCRIPT):
+    return ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script]
+
+
 def say_cmd():
-    if WINDOWS:
-        return ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                "-Command", SAPI_SCRIPT]
-    return ["/usr/bin/say", "-f", "-"]
+    return sapi_cmd() if WINDOWS else ["/usr/bin/say", "-f", "-"]
 
 
 def play_file(path):
