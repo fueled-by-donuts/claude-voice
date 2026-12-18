@@ -9,18 +9,7 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $claude = if ($env:CLAUDE_DIR) { $env:CLAUDE_DIR } else { Join-Path $env:USERPROFILE ".claude" }
 
-# The real python.exe: `python` is often a Microsoft Store stub that opens the Store instead.
-function Find-Python {
-    foreach ($name in @("python", "py")) {
-        $cmd = Get-Command $name -ErrorAction SilentlyContinue
-        if (-not $cmd) { continue }
-        $probe = @("-c", "import sys; print(sys.executable)")
-        if ($name -eq "py") { $probe = @("-3") + $probe }
-        $out = "$(& $cmd.Source @probe 2>$null)".Trim()
-        if ($LASTEXITCODE -eq 0 -and $out -and (Test-Path $out)) { return $out }
-    }
-    return $null
-}
+. "$PSScriptRoot\common.ps1"
 
 $python = Find-Python
 if (-not $python) {
@@ -39,8 +28,11 @@ Write-Host "OK hook and read-aloud skill copied into $claude"
 if ($LASTEXITCODE -ne 0) { exit 1 }
 
 if (-not $NoApp) {
+    $ErrorActionPreference = "Continue"
     & $python -c "import tkinter" 2>$null
-    if ($LASTEXITCODE -ne 0) {
+    $hasTk = ($LASTEXITCODE -eq 0)
+    $ErrorActionPreference = "Stop"
+    if (-not $hasTk) {
         Write-Host "tkinter is missing, so there is no island. Reinstall Python with 'tcl/tk and IDLE' ticked. Replies are still read aloud."
     } else {
         $appDir = "$claude\claude-voice"

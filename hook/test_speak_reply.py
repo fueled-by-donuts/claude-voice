@@ -378,10 +378,11 @@ class Portable(Base):
         t.join(3)
         self.assertEqual(order, ["first released", "second"])
 
-    def test_the_key_can_come_from_the_environment(self):
-        os.environ["ELEVENLABS_API_KEY"] = " sk-from-env "
+    def test_the_environment_key_is_ignored_on_macOS(self):
+        os.environ["ELEVENLABS_API_KEY"] = "sk-from-env"
         self.addCleanup(os.environ.pop, "ELEVENLABS_API_KEY", None)
-        self.assertEqual(hook.elevenlabs_key(), "sk-from-env")
+        if not hook.WINDOWS:
+            self.assertNotEqual(hook.elevenlabs_key(), "sk-from-env")
 
     def test_non_ascii_text_survives_the_trip_to_the_worker(self):
         import subprocess
@@ -407,6 +408,11 @@ class OnWindows(Base):
                        check=True, capture_output=True)
         self.addCleanup(subprocess.run, ["cmdkey", "/delete:claude-voice-test"], capture_output=True)
         self.assertEqual(hook.windows_credential("claude-voice-test"), "s3cret-Key")
+
+    def test_the_key_can_come_from_the_environment(self):
+        os.environ["ELEVENLABS_API_KEY"] = " sk-from-env "
+        self.addCleanup(os.environ.pop, "ELEVENLABS_API_KEY", None)
+        self.assertEqual(hook.elevenlabs_key(), "sk-from-env")
 
     def test_a_missing_credential_is_an_empty_key(self):
         self.assertEqual(hook.windows_credential("claude-voice-no-such-entry"), "")

@@ -2,9 +2,10 @@
 """Stop hook: speak Claude's final reply with ElevenLabs, falling back to the system voice.
 
 Runs on macOS (afplay, say) and Windows (Media Control Interface, SAPI through PowerShell).
-API key: env var ELEVENLABS_API_KEY, else
+API key:
   macOS:   Keychain, service "elevenlabs" (security add-generic-password -s elevenlabs -a "$USER" -w)
-  Windows: Credential Manager, target "elevenlabs" (cmdkey /generic:elevenlabs /user:elevenlabs /pass:KEY)
+  Windows: env var ELEVENLABS_API_KEY, else Credential Manager, target "elevenlabs"
+           (cmdkey /generic:elevenlabs /user:elevenlabs /pass:KEY)
 Mute:   touch ~/.claude/tts-off     Unmute: rm ~/.claude/tts-off   (or the Claude Voice app)
 Stop the current reply and cancel queued ones: speak-reply.py --stop
 Print the spoken text without speaking: speak-reply.py --print < payload.json
@@ -156,10 +157,10 @@ def windows_credential(target):
 
 
 def elevenlabs_key():
-    key = os.environ.get("ELEVENLABS_API_KEY", "").strip()
-    if key:
-        return key
-    if WINDOWS:
+    if WINDOWS:  # macOS keeps the Keychain only, so a stray env var can't start spending credits there
+        key = os.environ.get("ELEVENLABS_API_KEY", "").strip()
+        if key:
+            return key
         try:
             return windows_credential("elevenlabs")
         except Exception:
