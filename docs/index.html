@@ -3,8 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Claude Voice: hear Claude Code's replies and jump back to the session</title>
-<meta name="description" content="Claude Voice reads Claude Code's replies out loud and shows them in a notch island or a floating pill. Click the session's name to open the session that spoke. macOS and Windows.">
+<title>Claude Voice</title>
+<meta name="description" content="Claude Voice reads Claude Code's replies out loud and shows them in a notch island or a floating pill. Click the session's name to open the session that spoke. macOS, Windows and Linux.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&display=swap">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -12,213 +15,189 @@
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <symbol id="i-voice" viewBox="0 0 24 24"><circle cx="9" cy="8" r="4" fill="currentColor"/><path d="M1.5 21c0-4.2 3.4-7 7.5-7s7.5 2.8 7.5 7z" fill="currentColor"/><path d="M17 5.5c1.3 1.6 1.3 4.4 0 6M19.8 3.5c2.4 2.8 2.4 7.2 0 10" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"/></symbol>
   <symbol id="i-stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2.5" fill="currentColor"/></symbol>
-  <symbol id="i-replay" viewBox="0 0 24 24"><path d="M5 12a7 7 0 1 0 2.2-5.1" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round"/><path d="M4 3.5v5h5" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-speaker" viewBox="0 0 24 24"><path d="M3 9h4l5-4.5v15L7 15H3z" fill="currentColor"/><path d="M15.5 8.5c1.4 1.9 1.4 5.1 0 7M18.5 6c2.6 3.3 2.6 8.7 0 12" stroke="currentColor" stroke-width="1.9" fill="none" stroke-linecap="round"/></symbol>
-  <symbol id="i-book" viewBox="0 0 24 24"><path d="M3 5.5C6 4.2 9 4.4 11.2 6v13c-2.2-1.5-5.2-1.7-8.2-.5zM20.8 5.5C17.8 4.2 14.8 4.4 12.8 6v13c2-1.5 5-1.7 8-.5z" fill="currentColor"/></symbol>
   <symbol id="i-cursor" viewBox="0 0 24 24"><path d="M5 3l14 8.5-6.2 1.2 3.6 6.8-2.6 1.3-3.5-6.9L5 18.3z" fill="#fff" stroke="#000" stroke-width="1.2" stroke-linejoin="round"/></symbol>
 </svg>
 
-<header class="top">
+<!-- The top of the page is the top of a screen: the island hangs from it, the nav sits either side like a menu bar. -->
+<header class="bar">
   <a class="brand" href="#">Claude Voice</a>
   <nav>
-    <a href="#jump">Jump to session</a>
-    <a href="#designs">Designs</a>
     <a href="#install">Install</a>
     <a href="https://github.com/fueled-by-donuts/claude-voice">GitHub</a>
   </nav>
 </header>
 
-<main>
-
-<!-- Hero -->
 <section class="hero">
-  <div class="hero-copy">
-    <p class="eyebrow">For Claude Code · macOS and Windows</p>
-    <h1>Hear Claude Code's replies, and jump back to the session that said them.</h1>
-    <p class="lede">Claude Voice reads each reply out loud and shows it in a notch island on a MacBook, or a floating pill on any Mac or PC. With several sessions running, the island names the one that's talking. Click the name and that session opens.</p>
-    <div class="ctas">
-      <a class="btn primary" href="#install">Install</a>
-      <a class="btn" href="https://github.com/fueled-by-donuts/claude-voice">View on GitHub</a>
-    </div>
-    <p class="fine">Free and open source, MIT licence. An ElevenLabs key is optional: without one it uses the built-in macOS or Windows voice.</p>
+  <div class="island big" role="img" aria-label="The notch island, open while a reply from acme-shop plays in the voice Kate">
+    <span class="badge" style="--c:#cc5bd6">A</span>
+    <span class="titles"><b>acme-shop</b><small>Speaking · Kate</small></span>
+    <span class="bars"><i></i><i></i><i></i><i></i><i></i></span>
+    <span class="icons"><svg><use href="#i-voice"/></svg><svg><use href="#i-stop"/></svg><svg><use href="#i-speaker"/></svg></span>
   </div>
 
-  <div class="hero-stage" aria-label="Illustration: the notch island open at the top of a MacBook screen while acme-shop's reply plays">
-    <div class="screen">
-      <div class="island open">
-        <span class="badge sq" style="--c:#cc5bd6">A</span>
-        <span class="titles"><b>acme-shop</b><small>Speaking · Kate</small></span>
-        <span class="bars live" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
-        <span class="icons" aria-hidden="true">
-          <svg><use href="#i-voice"/></svg>
-          <svg><use href="#i-stop"/></svg>
-          <svg><use href="#i-speaker"/></svg>
-        </span>
-      </div>
-    </div>
-    <p class="caption">Illustration of the notch island. The real one is in the recording below.</p>
-  </div>
-</section>
-
-<!-- Jump to session -->
-<section id="jump" class="jump">
-  <p class="eyebrow">Jump to the session</p>
-  <h2>Click the name to open the session that spoke</h2>
-  <p class="lede narrow">Several sessions can be running at once, and a voice alone doesn't say which one is talking. The island shows the session's name. Clicking it opens that session: its thread in T3 Code, or its session in the Claude desktop app.</p>
-
-  <div class="jump-demo" aria-label="Animation: three sessions are running; the island shows billing-api speaking; a click on its name brings the billing-api session to the front">
-    <div class="island open demo-island">
-      <span class="badge sq" style="--c:#4fa3d9">B</span>
-      <span class="titles name-target"><b>billing-api</b><small>Speaking · Kate</small></span>
-      <span class="bars live" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
-      <span class="icons" aria-hidden="true">
-        <svg><use href="#i-voice"/></svg>
-        <svg><use href="#i-stop"/></svg>
-        <svg><use href="#i-speaker"/></svg>
-      </span>
-      <svg class="cursor" aria-hidden="true"><use href="#i-cursor"/></svg>
-    </div>
-
-    <div class="sessions">
-      <div class="win s1"><span class="badge sq" style="--c:#cc5bd6">A</span><span><b>acme-shop</b><small>Session</small></span></div>
-      <div class="win s2"><span class="badge sq" style="--c:#4fa3d9">B</span><span><b>billing-api</b><small>Session</small></span><em>Opened</em></div>
-      <div class="win s3"><span class="badge sq" style="--c:#e0a03a">D</span><span><b>docs-site</b><small>Session</small></span></div>
-    </div>
-  </div>
-
-  <div class="where">
-    <div>
-      <h3>T3 Code</h3>
-      <p>Opens the session's thread.</p>
-    </div>
-    <div>
-      <h3>Claude desktop app</h3>
-      <p>Opens the session in the app, through its <code>claude://code/continue</code> link. Mac and Windows.</p>
-    </div>
-    <div class="muted">
-      <h3>Plain terminal</h3>
-      <p>No window to open, so the name isn't clickable.</p>
+  <div class="hero-text">
+    <h1>Hear Claude Code's replies, and click back to the session that said them.</h1>
+    <div class="hero-side">
+      <p>Claude Voice reads each reply out loud and shows it at the top of your screen: in the MacBook's notch, or in a floating pill on any Mac, Windows or Linux PC. With several sessions running, it names the one that's talking. Click the name and that session opens.</p>
+      <p class="small">Free and open source, MIT licence. ElevenLabs voices with a key, the system's own voice without one.</p>
     </div>
   </div>
 </section>
 
-<!-- Two designs -->
+<section id="jump" class="band jump">
+  <div class="jump-text">
+    <h2>Click the name to open the session that spoke</h2>
+    <p>Several sessions can be running at once, and a voice alone doesn't say which one is talking. The island shows the session's name. Clicking it opens that session: its thread in T3 Code, or its session in the Claude desktop app.</p>
+    <dl class="where">
+      <dt>T3 Code</dt><dd>Opens the session's thread.</dd>
+      <dt>Claude desktop app</dt><dd>Opens the session, through its <code>claude://code/continue</code> link. Mac and Windows.</dd>
+      <dt>Plain terminal</dt><dd>No window to open, so the name isn't clickable.</dd>
+    </dl>
+  </div>
+
+  <div class="jump-demo" role="img" aria-label="Animation: three sessions are running; the island shows billing-api speaking; a click on its name brings the billing-api session to the front">
+    <div class="island">
+      <span class="badge" style="--c:#4f9fd6">B</span>
+      <span class="titles target"><b>billing-api</b><small>Speaking · Kate</small></span>
+      <span class="bars"><i></i><i></i><i></i><i></i><i></i></span>
+      <span class="icons"><svg><use href="#i-voice"/></svg><svg><use href="#i-stop"/></svg><svg><use href="#i-speaker"/></svg></span>
+      <svg class="cursor"><use href="#i-cursor"/></svg>
+    </div>
+    <ol class="sessions">
+      <li><span class="badge" style="--c:#cc5bd6">A</span><b>acme-shop</b></li>
+      <li class="hit"><span class="badge" style="--c:#4f9fd6">B</span><b>billing-api</b><em>Opened</em></li>
+      <li><span class="badge" style="--c:#d99a3a">D</span><b>docs-site</b></li>
+    </ol>
+  </div>
+</section>
+
 <section id="designs" class="designs">
-  <p class="eyebrow">Two designs</p>
-  <h2>A notch island, or a floating pill</h2>
-  <p class="lede narrow">Both show the session, the voice, Stop, Replay and Mute, and both open the session when you click its name.</p>
-
-  <div class="design-grid">
-    <article class="card">
-      <div class="media gif">
-        <picture><source srcset="demo-still.png" media="(prefers-reduced-motion: reduce)"><img src="demo.gif" width="640" height="352"
-             alt="The notch island: a reply from acme-shop opens it with voice bars; a click opens the controls; the voice menu lists the voices with Kate checked; right-clicking shows the Voice animation menu with Bars and Swirl; a read-aloud titled Bedtime story plays, marked Requested by acme-shop; a reply that arrives while muted shows a red muted icon and shakes."></picture>
+  <figure>
+    <div class="plate mac">
+      <picture><source srcset="demo-still.png" media="(prefers-reduced-motion: reduce)"><img src="demo.gif" width="640" height="352" alt="The notch island: a reply from acme-shop opens it with voice bars; a click opens the controls; the voice menu lists the voices with Kate checked; right-clicking shows the Voice animation menu with Bars and Swirl; a read-aloud titled Bedtime story plays, marked Requested by acme-shop; a reply that arrives while muted shows a red muted icon and shakes."></picture>
+    </div>
+    <figcaption>
+      <h2>Notch island</h2>
+      <p>On a MacBook the island grows out of the notch, like the Dynamic Island. While a reply plays it shows the session, the voice, and bars that move with the voice. When the reply ends it folds to a small badge for five minutes, then hides.</p>
+      <p class="small">Screen recording of the Mac app.</p>
+    </figcaption>
+  </figure>
+  <figure>
+    <div class="plate pc" role="img" aria-label="Illustration: the floating pill closed, then open with Stop, Replay and Mute">
+      <div class="pill closed"><span class="badge round" style="--c:#bf5af2">A</span><span class="bars"><i></i><i></i><i></i><i></i><i></i></span></div>
+      <div class="pill open">
+        <span class="badge round" style="--c:#bf5af2">A</span>
+        <span class="titles"><b>acme-shop</b><small>Kate ▾</small></span>
+        <span class="bars"><i></i><i></i><i></i><i></i><i></i></span>
+        <span class="btns"><span class="red">Stop</span><span>Replay</span><span>Mute</span></span>
       </div>
-      <h3>Notch island <span class="tag">MacBook</span></h3>
-      <p>The island grows out of the notch like the Dynamic Island. While a reply plays it shows the session, the voice, and level bars that move with the voice, or a swirl (right-click to switch). When the reply ends it folds to a small badge for five minutes, then hides.</p>
-      <p class="caption">Screen recording of the Mac app.</p>
-    </article>
-
-    <article class="card">
-      <div class="media pills" aria-label="Illustration: the floating pill closed, then open">
-        <div class="pill closed">
-          <span class="badge round" style="--c:#bf5af2">A</span>
-          <span class="bars live blue" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
-        </div>
-        <div class="pill open">
-          <span class="badge round" style="--c:#bf5af2">A</span>
-          <span class="titles"><b>acme-shop</b><small>Kate ▾</small></span>
-          <span class="bars live blue" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
-          <span class="pbtns"><span class="red">Stop</span><span>Replay</span><span>Mute</span></span>
-        </div>
-      </div>
-      <h3>Floating pill <span class="tag">Windows</span> <span class="tag">any Mac</span></h3>
-      <p>A small rounded bar that does the same job. On Windows, which has no notch, it sits at the top centre of the main screen; click it to open the controls. On a Mac it's an option alongside the island and the menu bar item.</p>
-      <p class="caption">Illustration drawn from the Windows app's code. The Windows version is tested by unit tests and a GitHub Actions install on Windows; nobody has seen it on a Windows PC yet.</p>
-    </article>
-  </div>
+    </div>
+    <figcaption>
+      <h2>Floating pill</h2>
+      <p>On Windows and Linux, which have no notch, a small rounded bar at the top centre of the screen does the same job. Click it to open the controls. On a Mac it's an option alongside the island.</p>
+      <p class="small">Illustration drawn from the pill's code.</p>
+    </figcaption>
+  </figure>
 </section>
 
-<!-- What it does -->
-<section class="features">
-  <h2>What it does</h2>
-  <div class="feature-grid">
-    <div>
-      <h3>Reads each reply</h3>
-      <p>A Stop hook reads Claude Code's final reply with ElevenLabs, or the built-in voice if there's no key or no network. Code blocks, tables, links and paths are stripped first, and replies are cut at 600 characters.</p>
-    </div>
-    <div>
-      <h3>Reads anything on request</h3>
-      <p>Ask Claude to "read me that doc" or "tell me a bedtime story". The <code>read-aloud</code> skill reads it in full, shown as "Requested by" the session that asked.</p>
-    </div>
-    <div>
-      <h3>Mute, Stop, Replay</h3>
-      <p>While muted, nothing is fetched or played. The island still shows what tried to play and shakes once. Stop also cancels queued replies.</p>
-    </div>
-    <div>
-      <h3>Your voice list</h3>
-      <p>Pick a voice from the island's menu. The defaults are ElevenLabs' stock voices; copy <code>tts-voices.json</code> to <code>~/.claude</code> to use your own.</p>
-    </div>
-  </div>
+<section class="band more">
+  <h2>What else it does</h2>
+  <dl class="facts">
+    <dt>Reads only what's worth hearing</dt>
+    <dd>Code blocks, tables, links and paths are stripped before a reply is read. Replies are cut at 600 characters.</dd>
+    <dt>Reads anything you ask for</dt>
+    <dd>"Read me that doc", "tell me a bedtime story": the <code>read-aloud</code> skill reads it in full, marked "Requested by" the session that asked.</dd>
+    <dt>Mute spends nothing</dt>
+    <dd>While muted, nothing is fetched or played. The island still shows what tried to play, and shakes once.</dd>
+    <dt>Your voices</dt>
+    <dd>Pick a voice from the island's menu. The defaults are ElevenLabs' stock voices; your own list goes in <code>~/.claude/tts-voices.json</code>.</dd>
+  </dl>
 </section>
 
-<!-- Platforms -->
-<section id="platforms" class="platforms">
+<section id="platforms" class="band">
   <h2>Platforms</h2>
-  <div class="table-wrap">
-    <table>
-      <thead>
-        <tr><th></th><th>Mac</th><th>Windows 10/11</th><th>Linux</th></tr>
-      </thead>
+  <div class="scroll">
+    <table class="stack">
+      <thead><tr><th></th><th>Mac</th><th>Windows 10/11</th><th>Linux</th></tr></thead>
       <tbody>
-        <tr><th>Spoken replies</th><td>ElevenLabs, or the macOS voice</td><td>ElevenLabs, or the Windows voice</td><td rowspan="4" class="soon">In progress</td></tr>
-        <tr><th>Display</th><td>Notch island, or a floating pill</td><td>Floating pill at the top centre</td></tr>
-        <tr><th>Jump to the session</th><td>Yes</td><td>Yes</td></tr>
-        <tr><th>Works with</th><td>T3 Code, Claude desktop app</td><td>T3 Code, Claude desktop app</td></tr>
+        <tr><th>Voice</th><td>ElevenLabs, or the macOS voice</td><td>ElevenLabs, or the Windows voice</td><td>ElevenLabs (through mpv, ffplay or mpg123), or espeak-ng</td></tr>
+        <tr><th>Display</th><td>Notch island, or a floating pill</td><td>Floating pill at the top centre</td><td>Floating pill at the top centre (X11, or XWayland)</td></tr>
+        <tr><th>Jump to the session</th><td>Yes</td><td>Yes</td><td>Yes, where an app registers the link type</td></tr>
+        <tr><th>Works with</th><td>T3 Code, Claude desktop app</td><td>T3 Code, Claude desktop app</td><td>T3 Code (not yet checked on Linux)</td></tr>
       </tbody>
     </table>
   </div>
-  <p class="caption">The Windows version has been tested only by its unit tests and CI, not yet on a Windows machine.</p>
+  <p class="small">Windows has been tested by unit tests and on GitHub's Windows runners, not yet on a Windows machine. Linux has been tested in Ubuntu and Arch containers and by one user on Omarchy (Hyprland, arm64).</p>
 </section>
 
-<!-- Install -->
-<section id="install" class="install">
+<section id="install" class="band install">
   <h2>Install</h2>
-  <p class="lede narrow">Paste the prompt into Claude Code and it does the setup, or run the commands yourself. Your next reply is read out loud.</p>
+  <p>Paste one line into Claude Code and it does the setup. Your next reply is read out loud.</p>
 
-  <div class="install-grid">
-    <div class="card">
-      <h3>macOS</h3>
-      <p class="req">macOS 14 or later, Xcode command line tools (<code>swiftc</code>), Python 3.</p>
-      <p class="label">Paste into Claude Code</p>
-      <pre><code>Set up https://github.com/fueled-by-donuts/claude-voice for me: clone it to ~/claude-voice and run ./install.sh</code></pre>
-      <p class="label">Or in a terminal</p>
-      <pre><code>git clone https://github.com/fueled-by-donuts/claude-voice ~/claude-voice
-~/claude-voice/install.sh</code></pre>
-      <p><code>install.sh</code> links the hook and the <code>read-aloud</code> skill into <code>~/.claude</code>, registers the Stop hook, builds <code>~/Applications/Claude Voice.app</code> and starts it at login. It is safe to run again. Remove everything with <code>~/claude-voice/uninstall.sh</code>.</p>
-    </div>
-
-    <div class="card">
-      <h3>Windows 10/11</h3>
-      <p class="req">Python 3.8+ (with tcl/tk, the default) and Claude Code. Until the port is merged it lives on the <code>windows-port</code> branch.</p>
-      <p class="label">Paste into Claude Code or the Claude desktop app's Code tab</p>
-      <pre><code>Set up the windows-port branch of https://github.com/fueled-by-donuts/claude-voice for me: clone it to ~/claude-voice and run windows\install.ps1</code></pre>
-      <p class="label">Or in PowerShell</p>
-      <pre><code>git clone -b windows-port https://github.com/fueled-by-donuts/claude-voice $HOME\claude-voice
-powershell -ExecutionPolicy Bypass -File $HOME\claude-voice\windows\install.ps1</code></pre>
-      <p>No git? Download <a href="https://github.com/fueled-by-donuts/claude-voice/archive/refs/heads/windows-port.zip">windows-port.zip</a>, unzip it, and run <code>windows\install.ps1</code> the same way. Remove everything with <code>windows\uninstall.ps1</code>.</p>
-    </div>
+  <div class="tabs" role="tablist">
+    <button role="tab" id="t-mac" aria-selected="true" data-os="mac">macOS</button>
+    <button role="tab" id="t-win" aria-selected="false" data-os="win">Windows</button>
+    <button role="tab" id="t-linux" aria-selected="false" data-os="linux">Linux</button>
   </div>
 
-  <p class="caption">ElevenLabs is optional. On a Mac, store the key in the Keychain under the service <code>elevenlabs</code>; on Windows, with <code>cmdkey /generic:elevenlabs</code> or <code>ELEVENLABS_API_KEY</code>. The key only needs the Text to Speech permission. See the <a href="https://github.com/fueled-by-donuts/claude-voice#readme">README</a> for details.</p>
+  <div class="os" data-os="mac">
+    <p class="req">macOS 14 or later, Xcode command line tools (<code>swiftc</code>), Python 3.</p>
+    <div class="code"><button class="copy">Copy</button><pre><code>Set up https://github.com/fueled-by-donuts/claude-voice for me: clone it to ~/claude-voice and run ./install.sh</code></pre></div>
+    <p>Or in a terminal:</p>
+    <div class="code"><button class="copy">Copy</button><pre><code>git clone https://github.com/fueled-by-donuts/claude-voice ~/claude-voice
+~/claude-voice/install.sh</code></pre></div>
+    <p class="small">Links the hook and the <code>read-aloud</code> skill into <code>~/.claude</code>, registers the Stop hook, builds <code>~/Applications/Claude Voice.app</code> and starts it at login. Remove it with <code>~/claude-voice/uninstall.sh</code>.</p>
+  </div>
+
+  <div class="os" data-os="win">
+    <p class="req">Windows 10 or 11, Python 3.8+ (from python.org or <code>winget install Python.Python.3.12</code>).</p>
+    <div class="code"><button class="copy">Copy</button><pre><code>Set up https://github.com/fueled-by-donuts/claude-voice for me: clone it to ~/claude-voice and run windows\install.ps1</code></pre></div>
+    <p>Or in PowerShell:</p>
+    <div class="code"><button class="copy">Copy</button><pre><code>git clone https://github.com/fueled-by-donuts/claude-voice $HOME\claude-voice
+powershell -ExecutionPolicy Bypass -File $HOME\claude-voice\windows\install.ps1</code></pre></div>
+    <p class="small">No git? Download the zip of the <a href="https://github.com/fueled-by-donuts/claude-voice/releases/latest">latest release</a> and run <code>windows\install.ps1</code> from it. Remove it with <code>windows\uninstall.ps1</code>.</p>
+  </div>
+
+  <div class="os" data-os="linux">
+    <p class="req">Python 3.8+ with tkinter, mpv (or ffplay or mpg123), espeak-ng, and X11 or XWayland. On Arch and Omarchy:</p>
+    <div class="code"><button class="copy">Copy</button><pre><code>sudo pacman -S --needed git python tk mpv espeak-ng ffmpeg xorg-xwayland</code></pre></div>
+    <p class="small">Debian or Ubuntu: <code>sudo apt install git python3-tk mpv espeak-ng ffmpeg</code>. Fedora: <code>sudo dnf install git python3-tkinter mpv espeak-ng ffmpeg-free</code>.</p>
+    <div class="code"><button class="copy">Copy</button><pre><code>Set up https://github.com/fueled-by-donuts/claude-voice for me: clone it to ~/claude-voice and run linux/install.sh</code></pre></div>
+    <p>Or in a terminal:</p>
+    <div class="code"><button class="copy">Copy</button><pre><code>git clone https://github.com/fueled-by-donuts/claude-voice ~/claude-voice
+~/claude-voice/linux/install.sh</code></pre></div>
+    <p class="small">Pure Python, so it runs on x86-64 and arm64 with nothing to build. Remove it with <code>linux/uninstall.sh</code>.</p>
+  </div>
+
+  <p class="small">ElevenLabs is optional; the key only needs the Text to Speech permission. Where to store it on each system is in the <a href="https://github.com/fueled-by-donuts/claude-voice#readme">README</a>.</p>
 </section>
 
-</main>
-
-<footer>
+<footer class="band">
   <span>Claude Voice · MIT licence</span>
-  <a href="https://github.com/fueled-by-donuts/claude-voice">github.com/fueled-by-donuts/claude-voice</a>
+  <span><a href="https://github.com/fueled-by-donuts/claude-voice">GitHub</a> · <a href="https://github.com/fueled-by-donuts/claude-voice/releases">Releases</a></span>
 </footer>
 
+<script>
+{
+  for (const c of document.querySelectorAll('.stack td')) c.dataset.l = c.closest('table').rows[0].cells[c.cellIndex].textContent;
+
+  const tabs = document.querySelectorAll('[role=tab]');
+  const panes = document.querySelectorAll('.os');
+  const show = os => {
+    tabs.forEach(t => t.setAttribute('aria-selected', t.dataset.os === os));
+    panes.forEach(p => p.hidden = p.dataset.os !== os);
+  };
+  tabs.forEach(t => t.addEventListener('click', () => show(t.dataset.os)));
+  const ua = navigator.userAgent;
+  show(/Windows/.test(ua) ? 'win' : /Linux/.test(ua) && !/Android/.test(ua) ? 'linux' : 'mac');
+
+  document.querySelectorAll('.copy').forEach(b => b.addEventListener('click', async () => {
+    await navigator.clipboard.writeText(b.nextElementSibling.textContent);
+    b.textContent = 'Copied';
+    setTimeout(() => b.textContent = 'Copy', 1500);
+  }));
+}
+</script>
 </body>
 </html>
