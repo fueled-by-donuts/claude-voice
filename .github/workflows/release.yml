@@ -1,0 +1,16 @@
+name: release
+# Pushing a tag like v1.2.0 publishes a GitHub release for it, with notes listing the
+# changes since the last tag; GitHub attaches the source as .zip and .tar.gz.
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --title "Claude Voice $GITHUB_REF_NAME"
+        env:
+          GH_TOKEN: ${{ github.token }}

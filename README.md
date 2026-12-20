@@ -9,7 +9,7 @@ Hear Claude Code's replies out loud, see what's playing, and jump back to the se
 | Jump to the session | Yes | Yes | Yes, where the app registers its link type |
 | Works with | T3 Code, Claude desktop app | T3 Code, Claude desktop app | T3 Code (not yet checked on Linux) |
 
-The Windows version has been tested by its unit tests and on GitHub's Windows runners, not yet on a Windows machine. The Linux version has been tested in Ubuntu (arm64) and Arch containers with a virtual display, not yet on a real Linux desktop.
+The Windows version has been tested by its unit tests and on GitHub's Windows runners, not yet on a Windows machine. The Linux version has been tested in Ubuntu (arm64) and Arch containers with a virtual display, and by one user on Omarchy (Hyprland, arm64).
 
 **Jump back to the session.** Several sessions can be running at once, and a voice alone doesn't say which one is talking. The island shows the session's name, and clicking the name opens that session: its thread in T3 Code, or its session in the Claude desktop app. Sessions started from a plain terminal have no window to open, so the name is not clickable there.
 
@@ -37,6 +37,8 @@ The Windows version has been tested by its unit tests and on GitHub's Windows ru
 An ElevenLabs API key is optional everywhere.
 
 ## Install
+
+Everything is on the `main` branch: the Mac app in `app/`, Windows in `windows/`, Linux in `linux/`, the shared hook in `hook/` and the Windows and Linux pill in `pill/`. Each version is also published on the [Releases](https://github.com/fueled-by-donuts/claude-voice/releases) page as a zip. To update, run `git pull` in the clone (or download the new zip), then run the installer again.
 
 ### macOS
 
@@ -66,20 +68,20 @@ Your next reply is read out loud. To remove everything: `~/claude-voice/uninstal
 
 Needs Python 3.8+ from python.org or `winget install Python.Python.3.12` (with "tcl/tk and IDLE", the default, for the island) and Claude Code. Windows has no notch, so the island is a pill at the top centre of the main screen. It is a tkinter app with no packages to install.
 
-Until the Windows port is merged it lives on the `windows-port` branch. In Claude Code, or in the Code tab of the Claude desktop app, paste:
+In Claude Code, or in the Code tab of the Claude desktop app, paste:
 
 ```
-Set up the windows-port branch of https://github.com/fueled-by-donuts/claude-voice for me: clone it to ~/claude-voice and run windows\install.ps1
+Set up https://github.com/fueled-by-donuts/claude-voice for me: clone it to ~/claude-voice and run windows\install.ps1
 ```
 
 Or run it yourself, with git:
 
 ```powershell
-git clone -b windows-port https://github.com/fueled-by-donuts/claude-voice $HOME\claude-voice
+git clone https://github.com/fueled-by-donuts/claude-voice $HOME\claude-voice
 powershell -ExecutionPolicy Bypass -File $HOME\claude-voice\windows\install.ps1
 ```
 
-Or without git: download [windows-port.zip](https://github.com/fueled-by-donuts/claude-voice/archive/refs/heads/windows-port.zip), unzip it, and run `powershell -ExecutionPolicy Bypass -File <unzipped folder>\windows\install.ps1`.
+Or without git: download the zip of the [latest release](https://github.com/fueled-by-donuts/claude-voice/releases/latest), unzip it, and run `powershell -ExecutionPolicy Bypass -File <unzipped folder>\windows\install.ps1`.
 
 `install.ps1` copies the hook and the `read-aloud` skill into `~\.claude` (run it again after updating the clone), registers the Stop hook in `~\.claude\settings.json` in exec form (Python path plus script, no shell involved), and starts the island at login. Remove everything with `windows\uninstall.ps1`.
 
@@ -97,16 +99,16 @@ sudo pacman -S --needed git python tk mpv espeak-ng ffmpeg xorg-xwayland
 
 On Debian or Ubuntu: `sudo apt install git python3-tk mpv espeak-ng ffmpeg`. On Fedora: `sudo dnf install git python3-tkinter mpv espeak-ng ffmpeg-free`.
 
-Until the Linux port is merged it lives on the `linux-port` branch. Paste this into Claude Code:
+Paste this into Claude Code:
 
 ```
-Set up the linux-port branch of https://github.com/fueled-by-donuts/claude-voice for me: clone it to ~/claude-voice and run linux/install.sh
+Set up https://github.com/fueled-by-donuts/claude-voice for me: clone it to ~/claude-voice and run linux/install.sh
 ```
 
 Or run it yourself:
 
 ```sh
-git clone -b linux-port https://github.com/fueled-by-donuts/claude-voice ~/claude-voice
+git clone https://github.com/fueled-by-donuts/claude-voice ~/claude-voice
 ~/claude-voice/linux/install.sh
 ```
 
@@ -118,7 +120,7 @@ It is pure Python, so the same steps work on x86-64 and arm64, with nothing to b
 - **Wayland:** the pill is a tkinter window, so on Wayland it runs through XWayland, which GNOME and KDE include; on Arch and Hyprland it is the `xorg-xwayland` package. It has square corners and appears at the top centre of the whole X screen, which spans every monitor.
 - **Hyprland:** if your session doesn't run XDG autostart entries, add `exec-once = python3 ~/.claude/claude-voice/claude_voice_overlay.pyw` to `hyprland.conf`.
 - **Jump to the session:** clicking the session's name runs `xdg-open` on its `t3code://` or `claude://` link, which works only if an installed app has registered that link type. The installer says whether one has. There is no official Claude desktop app for Linux; community builds that keep their data in `~/.config/Claude` are looked up the same way as on Mac and Windows.
-- **Not yet checked on a real desktop:** where the pill lands and whether it stays on top under each Wayland compositor, sharpness on HiDPI screens, autostart on each desktop, and playback through PipeWire or PulseAudio. Reports welcome.
+- **Checked so far on one desktop only** (Omarchy, Hyprland on arm64). Not yet checked elsewhere: where the pill lands and whether it stays on top under other Wayland compositors, sharpness on HiDPI screens, autostart on each desktop, and playback through PipeWire or PulseAudio. Reports welcome.
 
 ## Claude desktop app
 
@@ -177,6 +179,14 @@ xvfb-run -a python3 pill/test_pill.py   # Linux; drop xvfb-run on a desktop
 ```
 
 The tests use real processes as players and a stubbed ElevenLabs, so they spend no credits. Platform-specific tests run only on their platform. GitHub Actions runs them on macOS, Windows and Linux (x86-64 and arm64), and on Windows and Linux also installs, runs the hook from the settings entry and uninstalls. The Mac app has no tests of its own: its buttons call the hook, which is tested.
+
+## Releasing
+
+Releases come from `main`. Tag the commit and push the tag; the `release` workflow publishes the GitHub release with notes:
+
+```sh
+git tag v1.1.0 && git push origin v1.1.0
+```
 
 ## License
 

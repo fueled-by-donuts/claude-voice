@@ -1,7 +1,7 @@
 name: test
 on:
   push:
-    branches: [main, windows-port, linux-port]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 jobs:
