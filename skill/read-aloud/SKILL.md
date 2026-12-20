@@ -1,11 +1,11 @@
 ---
 name: read-aloud
-description: Read any text out loud to the user through Claude Voice, in full, shown in the notch as requested by this session. Use when the user asks to be read to or talked to ("read me this", "tell me a story", "say it out loud", "talk me through it"), or asks to hear a document, an answer or a story instead of reading it. Replies are already spoken after each turn; this is for longer or extra text.
+description: Read any text out loud to the user through Claude Voice, in full, shown in the island or pill as requested by this session. Use when the user asks to be read to or talked to ("read me this", "tell me a story", "say it out loud", "talk me through it"), or asks to hear a document, an answer or a story instead of reading it. Replies are already spoken after each turn; this is for longer or extra text.
 ---
 
 # read-aloud
 
-Leaves the text playing on the user's computer (Mac or Windows), read to the end, with a title they can see.
+Leaves the text playing on the user's computer (Mac, Windows or Linux), read to the end, with a title they can see.
 
 Run, with the exact text to speak on stdin and a short title:
 

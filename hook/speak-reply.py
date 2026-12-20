@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Stop hook: speak Claude's final reply with ElevenLabs, falling back to the system voice.
 
-Runs on macOS (afplay, say) and Windows (Media Control Interface, SAPI through PowerShell).
+Runs on macOS (afplay, say), Windows (Media Control Interface, SAPI through PowerShell) and
+Linux (mpv, ffplay or mpg123 for MP3; espeak-ng or espeak for the offline voice).
 API key:
   macOS:   Keychain, service "elevenlabs" (security add-generic-password -s elevenlabs -a "$USER" -w)
   Windows: env var ELEVENLABS_API_KEY, else Credential Manager, target "elevenlabs"
            (cmdkey /generic:elevenlabs /user:elevenlabs /pass:KEY)
+  Linux:   env var ELEVENLABS_API_KEY, else the Secret Service (secret-tool store --label=ElevenLabs
+           service elevenlabs), else the file ~/.claude/elevenlabs-key (chmod 600)
 Mute:   touch ~/.claude/tts-off     Unmute: rm ~/.claude/tts-off   (or the Claude Voice app)
 Stop the current reply and cancel queued ones: speak-reply.py --stop
 Print the spoken text without speaking: speak-reply.py --print < payload.json
@@ -19,6 +22,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -29,6 +33,7 @@ import wave
 from array import array
 
 WINDOWS = sys.platform == "win32"
+LINUX = sys.platform.startswith("linux")
 if WINDOWS:
     import msvcrt
 else:
@@ -157,7 +162,34 @@ def windows_credential(target):
         advapi.CredFree(found)
 
 
+KEY_FILE = os.path.join(HOME, "elevenlabs-key")  # Linux, when there is no Secret Service
+
+
+def linux_key():
+    """ELEVENLABS_API_KEY, else the Secret Service entry service=elevenlabs, else ~/.claude/elevenlabs-key.
+    The environment comes first so a terminal can override; a hook launched by a desktop app
+    usually doesn't see shell variables, hence the keyring and the file."""
+    key = os.environ.get("ELEVENLABS_API_KEY", "").strip()
+    if key:
+        return key
+    if shutil.which("secret-tool"):
+        try:
+            key = subprocess.run(["secret-tool", "lookup", "service", "elevenlabs"],
+                                 capture_output=True, text=True, timeout=5).stdout.strip()
+        except Exception:
+            key = ""
+        if key:
+            return key
+    try:
+        with open(KEY_FILE, encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
 def elevenlabs_key():
+    if LINUX:
+        return linux_key()
     if WINDOWS:  # macOS keeps the Keychain only, so a stray env var can't start spending credits there
         key = os.environ.get("ELEVENLABS_API_KEY", "").strip()
         if key:
@@ -180,8 +212,10 @@ def elevenlabs_audio(text):
     if muted():
         return None
     voice = voice_id()
+    if voice == "say" or player_cmd("probe.mp3") is None:  # no MP3 player: don't pay for audio we can't play
+        return None
     key = elevenlabs_key()
-    if voice == "say" or not key:
+    if not key:
         return None
     req = urllib.request.Request(
         f"https://api.elevenlabs.io/v1/text-to-speech/{voice}?output_format=mp3_44100_128",
@@ -201,6 +235,8 @@ def desktop_session_dirs():
         # the Microsoft Store package keeps %APPDATA% inside its own folder
         roots += glob.glob(os.path.join(os.environ.get("LOCALAPPDATA", ""), "Packages", "Claude_*",
                                         "LocalCache", "Roaming", "Claude"))
+    elif LINUX:  # no official Linux build; community builds keep the Electron default folder
+        roots = [os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "Claude")]
     else:
         roots = [os.path.expanduser("~/Library/Application Support/Claude")]
     return [os.path.join(r, "claude-code-sessions") for r in roots]
@@ -241,14 +277,26 @@ def origin_link(session_id=None):
 LEVEL_HZ = 30  # loudness samples per second, for the menu bar app's level bars
 
 
+def decode_cmd(mp3_path, wav):
+    """Command that decodes the MP3 to 8 kHz mono 16-bit WAV, or None (Windows has no stdlib MP3
+    decoder, nor Linux without ffmpeg; the app then animates without levels)."""
+    if LINUX:
+        ffmpeg = shutil.which("ffmpeg")
+        return ffmpeg and [ffmpeg, "-v", "quiet", "-y", "-i", mp3_path, "-ac", "1", "-ar", "8000",
+                           "-acodec", "pcm_s16le", wav]
+    if WINDOWS:
+        return None
+    return ["/usr/bin/afconvert", "-f", "WAVE", "-d", "LEI16@8000", "-c", "1", mp3_path, wav]
+
+
 def loudness(mp3_path):
     """Loudness of the clip, LEVEL_HZ values a second, each 0..1. Empty if it can't be decoded."""
-    if WINDOWS:  # no stdlib MP3 decoder; the app animates without levels
-        return []
     wav = mp3_path + ".wav"
+    cmd = decode_cmd(mp3_path, wav)
+    if not cmd:
+        return []
     try:
-        subprocess.run(["/usr/bin/afconvert", "-f", "WAVE", "-d", "LEI16@8000", "-c", "1", mp3_path, wav],
-                       check=True, capture_output=True, timeout=20)
+        subprocess.run(cmd, check=True, capture_output=True, timeout=20)
         with wave.open(wav) as w:
             samples = array("h", w.readframes(w.getnframes()))
             step = max(1, w.getframerate() // LEVEL_HZ)
@@ -337,9 +385,31 @@ SAPI_SCRIPT = (  # reads UTF-8 text from stdin and speaks it with the system's d
     "(New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak($r.ReadToEnd())")
 
 
+LINUX_PLAYERS = [  # MP3 players, first found wins; each plays the file and exits, and dies on SIGTERM
+    ("mpv", ["--no-video", "--no-terminal", "--really-quiet"]),
+    ("ffplay", ["-nodisp", "-autoexit", "-loglevel", "quiet"]),
+    ("mpg123", ["-q"]),
+]
+LINUX_VOICES = [  # offline voices that read UTF-8 from stdin and speak it themselves, so a kill stops them.
+    ("espeak-ng", ["-b", "1", "--stdin"]),  # Not spd-say: it hands the text to a daemon, which Stop can't kill.
+    ("espeak", ["-b", "1", "--stdin"]),
+]
+
+
+def first_found(choices, *extra):
+    for name, args in choices:
+        path = shutil.which(name)
+        if path:
+            return [path, *args, *extra]
+    return None
+
+
 def player_cmd(audio_path):
+    """Command that plays the MP3 to the end, or None if this machine has no player for it."""
     if WINDOWS:
         return [sys.executable, os.path.abspath(__file__), "--play-file", audio_path]
+    if LINUX:
+        return first_found(LINUX_PLAYERS, audio_path)
     return ["/usr/bin/afplay", audio_path]
 
 
@@ -348,7 +418,12 @@ def sapi_cmd(script=SAPI_SCRIPT):
 
 
 def say_cmd():
-    return sapi_cmd() if WINDOWS else ["/usr/bin/say", "-f", "-"]
+    """Command that speaks UTF-8 text from stdin with the offline voice, or None (Linux without espeak)."""
+    if WINDOWS:
+        return sapi_cmd()
+    if LINUX:
+        return first_found(LINUX_VOICES)
+    return ["/usr/bin/say", "-f", "-"]
 
 
 def play_file(path):
@@ -374,7 +449,10 @@ def stopped_since(started):
 
 
 def run_player(cmd, text_input=None):
-    """Run a player and register its pid, so stop() can end exactly this process."""
+    """Run a player and register its pid, so stop() can end exactly this process.
+    No command (no voice installed on Linux) plays nothing."""
+    if not cmd:
+        return
     os.makedirs(PLAYERS, exist_ok=True)
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE if text_input is not None else None,
                          creationflags=0x08000000 if WINDOWS else 0)  # CREATE_NO_WINDOW
@@ -536,7 +614,8 @@ def voice_info(voice):
 
 def preview_line(voice):
     if voice == "say":
-        return (f"Hi, this is how your replies will sound. I'm the voice built into your {'PC' if WINDOWS else 'Mac'}. "
+        machine = "PC" if WINDOWS else "computer" if LINUX else "Mac"
+        return (f"Hi, this is how your replies will sound. I'm the offline voice on your {machine}. "
                 "I'm not as natural as ElevenLabs, but I work offline and I cost nothing.")
     info = voice_info(voice)
     name = info.get("name", "a custom voice")

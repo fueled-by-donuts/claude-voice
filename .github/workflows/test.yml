@@ -1,7 +1,7 @@
 name: test
 on:
   push:
-    branches: [main, windows-port]
+    branches: [main, windows-port, linux-port]
   pull_request:
   workflow_dispatch:
 jobs:
@@ -9,17 +9,41 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [macos-latest, windows-latest, ubuntu-latest, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Linux packages (tkinter, a display, the offline voice, a player, ffmpeg for levels)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-tk xvfb xauth espeak-ng mpv ffmpeg
       - run: python hook/test_speak_reply.py
-      - run: python windows/test_register_hook.py
-      - name: The overlay at least compiles
-        run: python -m py_compile windows/claude_voice_overlay.pyw
+      - run: python hook/test_register_hook.py
+      - name: The pill at least compiles
+        run: python -m py_compile pill/claude_voice_overlay.pyw
+      - name: The pill on a real X display (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a /usr/bin/python3 pill/test_pill.py
+      - name: Install, then run the hook from the settings entry (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          export HOME="$RUNNER_TEMP/home" PATH="/usr/bin:$PATH"  # the system Python, which has tkinter
+          mkdir -p "$HOME"
+          xvfb-run -a bash -c '
+            set -e
+            linux/install.sh
+            sleep 2
+            pill() { ps -eo args | grep -q "^[^ ]*python[0-9.]* [^ ]*claude_voice_overlay.pyw"; }
+            pill || { echo "the pill did not start"; exit 1; }
+            python3 hook/ci_lifecycle.py
+            linux/uninstall.sh
+            sleep 1
+            if pill; then echo "the pill is still running after uninstall"; exit 1; fi
+            test ! -e "$HOME/.config/autostart/claude-voice.desktop"'
       - name: Install, then run the hook from the settings entry (Windows)
         if: runner.os == 'Windows'
         shell: powershell
@@ -28,6 +52,6 @@ jobs:
           New-Item -ItemType Directory -Force $env:USERPROFILE | Out-Null
           powershell -ExecutionPolicy Bypass -File windows\install.ps1 -NoApp
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          python windows\ci_lifecycle.py
+          python hook\ci_lifecycle.py
           if ($LASTEXITCODE -ne 0) { exit 1 }
           powershell -ExecutionPolicy Bypass -File windows\uninstall.ps1

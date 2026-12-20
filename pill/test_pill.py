@@ -1,0 +1,118 @@
+"""Smoke test for the pill on a real display: it opens while a reply plays, and a click on the
+session's name hands its link to the system. Run: python3 pill/test_pill.py
+On Linux without a desktop, under Xvfb: xvfb-run -a python3 pill/test_pill.py
+Skipped where tkinter can't open a window. On Windows the link goes to os.startfile, which is
+stubbed here; on Linux it goes to a fake xdg-open on PATH, so the real command line is checked.
+"""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import sys
+import tempfile
+import time
+import types
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CLAUDE = tempfile.mkdtemp()
+os.environ["CLAUDE_DIR"] = CLAUDE
+loader = importlib.machinery.SourceFileLoader("pill", os.path.join(HERE, "claude_voice_overlay.pyw"))
+spec = importlib.util.spec_from_loader("pill", loader)
+pill = importlib.util.module_from_spec(spec)
+loader.exec_module(pill)
+
+LINK = "t3code://threads/env-1/thread-1"
+
+
+def can_open_window():
+    try:
+        import tkinter
+        tkinter.Tk().destroy()
+        return True
+    except Exception:
+        return False
+
+
+@unittest.skipUnless(can_open_window(), "no display for tkinter")
+class Pill(unittest.TestCase):
+    def setUp(self):
+        self.origin({"speaking": True, "project": "acme-shop", "link": LINK, "kind": "reply"})
+        self.opened = os.path.join(CLAUDE, "opened")
+        if pill.WINDOWS:
+            self._startfile = os.startfile
+            os.startfile = lambda link: open(self.opened, "w").write(link)
+            self.addCleanup(setattr, os, "startfile", self._startfile)
+        else:
+            bin_dir = os.path.join(CLAUDE, "bin")
+            os.makedirs(bin_dir, exist_ok=True)
+            for name in ("xdg-open", "open"):
+                path = os.path.join(bin_dir, name)
+                with open(path, "w") as f:
+                    f.write(f'#!/bin/sh\nprintf %s "$*" > "{self.opened}"\n')
+                os.chmod(path, 0o755)
+            self._path = os.environ["PATH"]
+            os.environ["PATH"] = bin_dir + os.pathsep + self._path
+            self.addCleanup(os.environ.__setitem__, "PATH", self._path)
+        self.island = pill.Island()
+        self.addCleanup(self.close)
+
+    def close(self):
+        root = self.island.root
+        for job in root.tk.splitlist(root.tk.call("after", "info")):
+            root.after_cancel(job)
+        root.destroy()
+
+    def origin(self, info):
+        with open(os.path.join(CLAUDE, "tts-origin.json"), "w", encoding="utf-8") as f:
+            json.dump(info, f)
+
+    def frames(self, n=5):
+        for _ in range(n):
+            self.island.tick()
+            self.island.root.update()
+            time.sleep(0.02)
+
+    def text_item(self, text):
+        c = self.island.canvas
+        return next(i for i in c.find_all() if c.type(i) == "text" and c.itemcget(i, "text") == text)
+
+    def test_it_opens_while_a_reply_plays_and_shows_the_session(self):
+        self.frames()
+        self.assertTrue(self.island.root.winfo_viewable())
+        self.assertEqual(self.island.size[0], self.island.S(440))
+        self.text_item("acme-shop")
+
+    def test_a_click_on_the_session_name_opens_its_link(self):
+        self.frames()
+        x0, y0, x1, y1 = self.island.canvas.bbox(self.text_item("acme-shop"))
+        self.island.click(types.SimpleNamespace(x=(x0 + x1) / 2, y=(y0 + y1) / 2))
+        for _ in range(100):
+            if os.path.exists(self.opened) and os.path.getsize(self.opened):
+                break
+            time.sleep(0.05)
+        self.assertEqual(open(self.opened).read(), LINK)
+
+    def test_it_folds_to_the_badge_when_the_reply_ends(self):
+        self.frames()
+        self.origin({"speaking": False, "project": "acme-shop", "link": LINK, "kind": "reply"})
+        self.frames(6)
+        self.assertTrue(self.island.root.winfo_viewable())
+        self.assertEqual(self.island.size[0], self.island.S(112))
+
+    def test_a_reply_while_muted_shows_muted(self):
+        open(os.path.join(CLAUDE, "tts-off"), "w").close()
+        self.addCleanup(os.remove, os.path.join(CLAUDE, "tts-off"))
+        self.origin({"speaking": False, "project": "acme-shop", "mutedAttempt": time.time() + 1})
+        self.island.seen_attempt = 0
+        self.frames()
+        self.text_item("Muted")
+
+    def test_the_offline_voice_has_this_systems_name(self):
+        label = pill.voice_label({"id": "say", "name": "Mac voice", "kind": "Offline"})
+        expected = "Mac voice" if sys.platform == "darwin" else pill.SYSTEM_VOICE
+        self.assertEqual(label, expected + " · Offline")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

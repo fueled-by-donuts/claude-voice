@@ -1,6 +1,8 @@
-"""Claude Voice for Windows: a small island at the top of the screen showing what speak-reply.py says.
+"""Claude Voice for Windows and Linux: a small island at the top of the screen showing what speak-reply.py says.
 
-Standard library only (Python 3.8+ with tkinter, which the python.org installer includes).
+Standard library only (Python 3.8+ with tkinter: the python.org installer includes it; on Linux it is
+a separate package, python3-tk or tk). On Linux it is an X11 window, so under Wayland it runs through
+XWayland, with square corners (X11 Tk has no transparent colour key).
 Like the Mac app it talks to the hook only through files in ~/.claude (override with CLAUDE_DIR):
   tts-off              exists = muted
   tts-voice            ElevenLabs voice id, or "say" for the Windows voice
@@ -24,6 +26,8 @@ import time
 import tkinter as tk
 
 WINDOWS = sys.platform == "win32"
+LINUX = sys.platform.startswith("linux")
+SYSTEM_VOICE = "Windows voice" if WINDOWS else "System voice"
 HOME = os.environ.get("CLAUDE_DIR") or os.path.expanduser("~/.claude")
 MUTE = os.path.join(HOME, "tts-off")
 VOICE_FILE = os.path.join(HOME, "tts-voice")
@@ -38,7 +42,7 @@ KEY = "#010203"         # painted transparent on Windows, so the island's corner
 BG, FG, DIM, ACCENT, RED, BTN = "#1c1c1e", "#f2f2f7", "#8e8e93", "#0a84ff", "#ff453a", "#2c2c2e"
 BADGES = ["#5e5ce6", "#bf5af2", "#ff375f", "#ff9f0a", "#30b0c7", "#34c759", "#0a84ff"]
 WEIGHTS = [0.55, 0.8, 1.0, 0.8, 0.55]
-FONT = "Segoe UI" if WINDOWS else "Helvetica"
+FONT = "Segoe UI" if WINDOWS else "Sans" if LINUX else "Helvetica"
 
 
 def python_exe():
@@ -49,6 +53,21 @@ def python_exe():
         if os.path.exists(sibling):
             return sibling
     return exe
+
+
+def open_link(link):
+    """Hand a claude:// or t3code:// link to the app registered for it. False if nothing could open it."""
+    if not (link and link.startswith(("claude://", "t3code://"))):
+        return False
+    try:
+        if WINDOWS:
+            os.startfile(link)
+        else:
+            subprocess.Popen(["xdg-open" if LINUX else "open", link], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        return True
+    except OSError:
+        return False
 
 
 def run_hook(*flags):
@@ -71,11 +90,11 @@ def load_voices():
                 return voices
         except (OSError, ValueError):
             continue
-    return [{"id": "say", "name": "Windows voice", "kind": "Offline"}]
+    return [{"id": "say", "name": SYSTEM_VOICE, "kind": "Offline"}]
 
 
 def voice_label(voice):
-    name = "Windows voice" if voice["name"] == "Mac voice" and WINDOWS else voice["name"]
+    name = SYSTEM_VOICE if voice["name"] == "Mac voice" and sys.platform != "darwin" else voice["name"]
     return f"{name} · {voice.get('kind', '')}".rstrip(" ·")
 
 
@@ -201,6 +220,9 @@ class Island:
         self.canvas.bind("<Button-1>", self.click)
         self.canvas.bind("<Button-3>", self.menu)
         self.canvas.bind("<Button-2>", self.menu)
+        self.hover = False
+        self.canvas.bind("<Enter>", lambda e: setattr(self, "hover", True))
+        self.canvas.bind("<Leave>", lambda e: setattr(self, "hover", False))
         self.hits = []
         self.shown = False
         self.size = (0, 0)
@@ -241,6 +263,8 @@ class Island:
         return visible, st.speaking or self.user_open
 
     def pointer_inside(self):
+        if not WINDOWS:  # XWayland stops reporting the pointer once it is over a Wayland window
+            return self.hover
         px, py = self.root.winfo_pointerxy()
         x, y = self.root.winfo_rootx(), self.root.winfo_rooty()
         return x <= px < x + self.root.winfo_width() and y <= py < y + self.root.winfo_height()
@@ -252,12 +276,7 @@ class Island:
                 return action(event)
 
     def go_to_origin(self, _event):
-        link = self.store.link
-        if link and link.startswith(("claude://", "t3code://")):
-            try:
-                os.startfile(link)
-            except OSError:
-                pass
+        open_link(self.store.link)
 
     def menu(self, event):
         m = tk.Menu(self.root, tearoff=0)
@@ -365,6 +384,7 @@ class Island:
             if not self.shown:
                 self.root.deiconify()
                 self.root.attributes("-topmost", True)
+                self.root.lift()
                 self.shown = True
         elif self.shown:
             self.root.withdraw()

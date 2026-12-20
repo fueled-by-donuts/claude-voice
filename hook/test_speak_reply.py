@@ -1,8 +1,8 @@
 """Tests for speak-reply.py: what each Claude Voice button does to playback.
 
 Run: python3 hook/test_speak_reply.py
-Players are real processes (a Python sleep stands in for afplay, say and their Windows
-equivalents, so the suite runs on both) so Stop is tested against something actually running. ElevenLabs is stubbed; no credits are spent.
+Players are real processes (a Python sleep stands in for afplay, say and their Windows and
+Linux equivalents, so the suite runs on all three) so Stop is tested against something actually running. ElevenLabs is stubbed; no credits are spent.
 """
 import importlib.util
 import io
@@ -20,6 +20,8 @@ hook = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(hook)
 
 REAL_AUDIO = hook.elevenlabs_audio  # the real fetch, before Base stubs it, for the no-request test
+REAL_PLAYER, REAL_SAY, REAL_LOUDNESS = hook.player_cmd, hook.say_cmd, hook.loudness  # for OnLinux
+REAL_DESKTOP_DIRS = hook.desktop_session_dirs
 LONG = "4"  # seconds a fake reply "plays"; Stop must end it long before this
 
 
@@ -464,7 +466,7 @@ class Portable(Base):
     def test_the_environment_key_is_ignored_on_macOS(self):
         os.environ["ELEVENLABS_API_KEY"] = "sk-from-env"
         self.addCleanup(os.environ.pop, "ELEVENLABS_API_KEY", None)
-        if not hook.WINDOWS:
+        if sys.platform == "darwin":
             self.assertNotEqual(hook.elevenlabs_key(), "sk-from-env")
 
     def test_non_ascii_text_survives_the_trip_to_the_worker(self):
@@ -513,6 +515,111 @@ class OnWindows(Base):
         w.stdin.write(b"hi")
         w.stdin.close()
         self.assertEqual(w.wait(10), 0)
+
+
+@unittest.skipUnless(hook.LINUX, "Linux only")
+class OnLinux(Base):
+    """The Linux player, voice, key and levels, found the way the hook finds them: on PATH.
+    Checked in a Linux container or the Linux CI job, never on macOS."""
+
+    def setUp(self):
+        super().setUp()
+        hook.player_cmd, hook.say_cmd = REAL_PLAYER, REAL_SAY
+        self.bin = os.path.join(self.dir, "bin")
+        os.makedirs(self.bin)
+        self._path = os.environ["PATH"]
+        os.environ["PATH"] = self.bin
+        self.addCleanup(os.environ.__setitem__, "PATH", self._path)
+        for k in ("ELEVENLABS_API_KEY", "XDG_CONFIG_HOME"):
+            if k in os.environ:
+                self.addCleanup(os.environ.__setitem__, k, os.environ.pop(k))
+        hook.KEY_FILE = os.path.join(self.dir, "elevenlabs-key")
+
+    def fake(self, name, script="exit 0"):
+        path = os.path.join(self.bin, name)
+        with open(path, "w") as f:
+            f.write("#!/bin/sh\n" + script + "\n")
+        os.chmod(path, 0o755)
+        return path
+
+    def test_mpv_is_preferred_and_plays_without_video_or_terminal(self):
+        self.fake("mpg123")
+        mpv = self.fake("mpv")
+        self.assertEqual(hook.player_cmd("/t/a.mp3"), [mpv, "--no-video", "--no-terminal", "--really-quiet", "/t/a.mp3"])
+
+    def test_without_mpv_ffplay_plays_and_exits_at_the_end(self):
+        self.fake("mpg123")
+        ffplay = self.fake("ffplay")
+        self.assertEqual(hook.player_cmd("/t/a.mp3"), [ffplay, "-nodisp", "-autoexit", "-loglevel", "quiet", "/t/a.mp3"])
+
+    def test_no_player_means_no_elevenlabs_request(self):
+        import urllib.request
+        sent = []
+        old = urllib.request.urlopen
+        urllib.request.urlopen = lambda *a, **k: sent.append(a) or (_ for _ in ()).throw(OSError("stub"))
+        self.addCleanup(setattr, urllib.request, "urlopen", old)
+        os.environ["ELEVENLABS_API_KEY"] = "sk-test"
+        self.assertIsNone(REAL_AUDIO("hello"))
+        self.assertEqual(sent, [], "fetched audio nothing can play")
+        self.fake("mpg123")
+        REAL_AUDIO("hello")
+        self.assertEqual(len(sent), 1, "with a player the request should go out")
+
+    def test_espeak_ng_reads_utf8_from_stdin(self):
+        espeak = self.fake("espeak-ng")
+        self.fake("espeak")
+        self.assertEqual(hook.say_cmd(), [espeak, "-b", "1", "--stdin"])
+
+    def test_no_voice_installed_plays_nothing_and_still_finishes(self):
+        hook.elevenlabs_audio = lambda text: None
+        hook.speak("hello", "/p/acme-shop")
+        self.assertEqual(self.played, ["hello"])
+        self.assertFalse(self.speaking_flag())
+        self.assertFalse(self.playing())
+
+    def test_the_key_comes_from_the_environment_first(self):
+        os.environ["ELEVENLABS_API_KEY"] = " sk-env "
+        self.fake("secret-tool", "echo sk-keyring")
+        self.assertEqual(hook.elevenlabs_key(), "sk-env")
+
+    def test_then_from_the_secret_service(self):
+        self.fake("secret-tool", '[ "$*" = "lookup service elevenlabs" ] && echo sk-keyring')
+        open(hook.KEY_FILE, "w").write("sk-file")
+        self.assertEqual(hook.elevenlabs_key(), "sk-keyring")
+
+    def test_then_from_the_key_file(self):
+        self.fake("secret-tool", "exit 1")
+        open(hook.KEY_FILE, "w").write("sk-file\n")
+        self.assertEqual(hook.elevenlabs_key(), "sk-file")
+
+    def test_no_key_anywhere_is_an_empty_key(self):
+        self.assertEqual(hook.elevenlabs_key(), "")
+
+    def test_desktop_sessions_are_looked_up_under_xdg_config_home(self):
+        os.environ["XDG_CONFIG_HOME"] = "/x/config"
+        self.assertEqual(REAL_DESKTOP_DIRS(), ["/x/config/Claude/claude-code-sessions"])
+
+
+@unittest.skipUnless(hook.LINUX and REAL_SAY(), "needs Linux with espeak-ng or espeak")
+class LinuxVoice(Base):
+    def test_the_offline_voice_reads_utf8_from_stdin(self):
+        import subprocess
+        done = subprocess.run(REAL_SAY() + ["--stdout"], input="Привет, мир. Bonjour, où êtes-vous?".encode("utf-8"),
+                              capture_output=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr.decode(errors="replace"))
+        self.assertEqual(done.stdout[:4], b"RIFF")
+
+
+@unittest.skipUnless(hook.LINUX and hook.shutil.which("ffmpeg"), "needs Linux with ffmpeg")
+class LinuxLevels(Base):
+    def test_ffmpeg_turns_an_mp3_into_levels(self):
+        import subprocess
+        mp3 = os.path.join(self.dir, "tone.mp3")
+        subprocess.run(["ffmpeg", "-v", "quiet", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", mp3], check=True)
+        levels = REAL_LOUDNESS(mp3)
+        self.assertGreater(len(levels), 20)
+        self.assertGreater(max(levels), 0.5)
+        self.assertFalse(os.path.exists(mp3 + ".wav"))
 
 
 if __name__ == "__main__":

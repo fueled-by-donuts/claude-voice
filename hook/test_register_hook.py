@@ -1,4 +1,4 @@
-"""Tests for register_hook.py. Run: python windows/test_register_hook.py"""
+"""Tests for register_hook.py. Run: python hook/test_register_hook.py"""
 import importlib.util
 import json
 import os

@@ -24,7 +24,7 @@ foreach ($f in "speak-reply.py", "test_speak_reply.py", "tts-voices.json") {
 Copy-Item "$root\skill\read-aloud" "$claude\skills" -Recurse -Force
 Write-Host "OK hook and read-aloud skill copied into $claude"
 
-& $python "$PSScriptRoot\register_hook.py" install "$claude\settings.json" $python "$claude\hooks\speak-reply.py"
+& $python "$root\hook\register_hook.py" install "$claude\settings.json" $python "$claude\hooks\speak-reply.py"
 if ($LASTEXITCODE -ne 0) { exit 1 }
 
 if (-not $NoApp) {
@@ -37,7 +37,7 @@ if (-not $NoApp) {
     } else {
         $appDir = "$claude\claude-voice"
         $null = New-Item -ItemType Directory -Force -Path $appDir
-        Copy-Item "$PSScriptRoot\claude_voice_overlay.pyw" "$appDir\claude_voice_overlay.pyw" -Force
+        Copy-Item "$root\pill\claude_voice_overlay.pyw" "$appDir\claude_voice_overlay.pyw" -Force
         $pyw = Join-Path (Split-Path $python) "pythonw.exe"
         if (-not (Test-Path $pyw)) { $pyw = $python }
         $run = "`"$pyw`" `"$appDir\claude_voice_overlay.pyw`""

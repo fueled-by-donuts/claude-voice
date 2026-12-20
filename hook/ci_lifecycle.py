@@ -1,6 +1,6 @@
-"""Run the hook the way Claude Code does, from the entry install.ps1 wrote, and check it finished.
+"""Run the hook the way Claude Code does, from the entry the installer wrote, and check it finished.
 
-    python windows/ci_lifecycle.py        (HOME / USERPROFILE decides which ~/.claude is used)
+    python hook/ci_lifecycle.py        (HOME / USERPROFILE decides which ~/.claude is used)
 
 Pipes a Stop payload into the command and args read back from settings.json, waits for the
 hook process to exit (the detached worker must outlive it), then waits for the worker to
