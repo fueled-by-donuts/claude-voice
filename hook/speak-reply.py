@@ -1,19 +1,28 @@
 #!/usr/bin/env python3
-"""Stop hook: speak Claude's final reply with ElevenLabs, falling back to macOS `say`.
+"""Stop hook: speak Claude's final reply with ElevenLabs, falling back to the system voice.
 
-API key: macOS Keychain, service "elevenlabs" (security add-generic-password -s elevenlabs -a "$USER" -w).
-Mute:   touch ~/.claude/tts-off     Unmute: rm ~/.claude/tts-off   (or the Claude Voice menu bar app)
+Runs on macOS (afplay, say), Windows (Media Control Interface, SAPI through PowerShell) and
+Linux (mpv, ffplay or mpg123 for MP3; espeak-ng or espeak for the offline voice).
+API key:
+  macOS:   Keychain, service "elevenlabs" (security add-generic-password -s elevenlabs -a "$USER" -w)
+  Windows: env var ELEVENLABS_API_KEY, else Credential Manager, target "elevenlabs"
+           (cmdkey /generic:elevenlabs /user:elevenlabs /pass:KEY)
+  Linux:   env var ELEVENLABS_API_KEY, else the Secret Service (secret-tool store --label=ElevenLabs
+           service elevenlabs), else the file ~/.claude/elevenlabs-key (chmod 600)
+Mute:   touch ~/.claude/tts-off     Unmute: rm ~/.claude/tts-off   (or the Claude Voice app)
 Stop the current reply and cancel queued ones: speak-reply.py --stop
 Print the spoken text without speaking: speak-reply.py --print < payload.json
 Play the last reply again: speak-reply.py --replay     Preview the chosen voice: speak-reply.py --preview
 Read any text in full (a story, a doc), shown as requested by this session:
     speak-reply.py --say "Title" < text.md     (returns at once; Stop ends it)
 """
-import fcntl
+import contextlib
+import glob
 import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -22,6 +31,13 @@ import time
 import urllib.request
 import wave
 from array import array
+
+WINDOWS = sys.platform == "win32"
+LINUX = sys.platform.startswith("linux")
+if WINDOWS:
+    import msvcrt
+else:
+    import fcntl
 
 VOICE_ID = "JBFqnCBsd6RMkjVDRZzb"  # ElevenLabs "George"; ~/.claude/tts-voice overrides it ("say" = macOS voice)
 MODEL_ID = "eleven_flash_v2_5"     # lowest latency, half the per-character price
@@ -38,9 +54,60 @@ def muted():
     return os.path.exists(MUTE)
 
 
+def replace_file(tmp, dst):
+    """os.replace, retried briefly: on Windows it fails while the app has the target open."""
+    for attempt in range(40):
+        try:
+            return os.replace(tmp, dst)
+        except PermissionError:
+            if not WINDOWS or attempt == 39:
+                raise
+            time.sleep(0.025)
+
+
+def lock_exclusive(f):
+    """Block until this process holds the lock on the open file; the OS drops it when the file closes."""
+    if not WINDOWS:
+        return fcntl.flock(f, fcntl.LOCK_EX)
+    while True:
+        try:
+            f.seek(0)
+            return msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            time.sleep(0.1)
+
+
+@contextlib.contextmanager
+def temp_audio(audio):
+    """The audio bytes in a file another process can open by name (NamedTemporaryFile can't do that on Windows)."""
+    fd, path = tempfile.mkstemp(suffix=".mp3")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(audio)
+        yield path
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def spawn_detached(args):
+    """Start a background worker that outlives this process, with a stdin pipe for its text."""
+    pipes = dict(stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if not WINDOWS:
+        return subprocess.Popen(args, start_new_session=True, **pipes)
+    DETACHED_PROCESS, NEW_PROCESS_GROUP, BREAKAWAY_FROM_JOB = 0x8, 0x200, 0x01000000
+    flags = DETACHED_PROCESS | NEW_PROCESS_GROUP
+    try:  # leave the job object Claude Code runs hooks in, so the worker isn't killed with the hook
+        return subprocess.Popen(args, creationflags=flags | BREAKAWAY_FROM_JOB, **pipes)
+    except OSError:  # the job forbids breakaway
+        return subprocess.Popen(args, creationflags=flags, **pipes)
+
+
 def voice_id():
     try:
-        return open(VOICE_FILE).read().strip() or VOICE_ID
+        return open(VOICE_FILE, encoding="utf-8").read().strip() or VOICE_ID
     except OSError:
         return VOICE_ID
 
@@ -53,6 +120,8 @@ def clean(text, limit=MAX_CHARS):
     text = re.sub(r"\[\[.*?\]\]", "", text)  # `say` embedded commands
     text = re.sub(r"(?:~|\.{1,2})?(?:/[\w.@-]+){2,}/?",
                   lambda m: m.group().rstrip("/").rsplit("/", 1)[-1], text)  # paths
+    text = re.sub(r"(?:[A-Za-z]:)?(?:\\+[\w.@-]+){2,}\\?",
+                  lambda m: m.group().rstrip("\\").rsplit("\\", 1)[-1], text)  # Windows paths
     text = re.sub(r"^\s*(#{1,6}|[-*+]|>)\s+", "", text, flags=re.M)
     text = re.sub(r"[`*]", "", text)
     lines = [l.strip() for l in text.splitlines() if l.strip()]
@@ -65,7 +134,70 @@ def clean(text, limit=MAX_CHARS):
     return text
 
 
+def windows_credential(target):
+    """The password of a generic Windows Credential Manager entry, or "" (cmdkey /generic:... stores UTF-16)."""
+    import ctypes
+    from ctypes import wintypes
+
+    class CREDENTIAL(ctypes.Structure):
+        _fields_ = [("Flags", wintypes.DWORD), ("Type", wintypes.DWORD),
+                    ("TargetName", wintypes.LPWSTR), ("Comment", wintypes.LPWSTR),
+                    ("LastWritten", wintypes.FILETIME), ("CredentialBlobSize", wintypes.DWORD),
+                    ("CredentialBlob", ctypes.POINTER(ctypes.c_ubyte)), ("Persist", wintypes.DWORD),
+                    ("AttributeCount", wintypes.DWORD), ("Attributes", ctypes.c_void_p),
+                    ("TargetAlias", wintypes.LPWSTR), ("UserName", wintypes.LPWSTR)]
+
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    advapi.CredReadW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                 ctypes.POINTER(ctypes.POINTER(CREDENTIAL))]
+    advapi.CredReadW.restype = wintypes.BOOL
+    advapi.CredFree.argtypes = [ctypes.c_void_p]
+    found = ctypes.POINTER(CREDENTIAL)()
+    if not advapi.CredReadW(target, 1, 0, ctypes.byref(found)):  # 1 = CRED_TYPE_GENERIC
+        return ""
+    try:
+        cred = found.contents
+        return bytes(cred.CredentialBlob[:cred.CredentialBlobSize]).decode("utf-16-le").strip()
+    finally:
+        advapi.CredFree(found)
+
+
+KEY_FILE = os.path.join(HOME, "elevenlabs-key")  # Linux, when there is no Secret Service
+
+
+def linux_key():
+    """ELEVENLABS_API_KEY, else the Secret Service entry service=elevenlabs, else ~/.claude/elevenlabs-key.
+    The environment comes first so a terminal can override; a hook launched by a desktop app
+    usually doesn't see shell variables, hence the keyring and the file."""
+    key = os.environ.get("ELEVENLABS_API_KEY", "").strip()
+    if key:
+        return key
+    if shutil.which("secret-tool"):
+        try:
+            key = subprocess.run(["secret-tool", "lookup", "service", "elevenlabs"],
+                                 capture_output=True, text=True, timeout=5).stdout.strip()
+        except Exception:
+            key = ""
+        if key:
+            return key
+    try:
+        with open(KEY_FILE, encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
 def elevenlabs_key():
+    if LINUX:
+        return linux_key()
+    if WINDOWS:  # macOS keeps the Keychain only, so a stray env var can't start spending credits there
+        key = os.environ.get("ELEVENLABS_API_KEY", "").strip()
+        if key:
+            return key
+        try:
+            return windows_credential("elevenlabs")
+        except Exception:
+            return ""
     try:
         return subprocess.run(
             ["/usr/bin/security", "find-generic-password", "-s", "elevenlabs", "-w"],
@@ -80,8 +212,10 @@ def elevenlabs_audio(text):
     if muted():
         return None
     voice = voice_id()
+    if voice == "say" or player_cmd("probe.mp3") is None:  # no MP3 player: don't pay for audio we can't play
+        return None
     key = elevenlabs_key()
-    if voice == "say" or not key:
+    if not key:
         return None
     req = urllib.request.Request(
         f"https://api.elevenlabs.io/v1/text-to-speech/{voice}?output_format=mp3_44100_128",
@@ -94,25 +228,75 @@ def elevenlabs_audio(text):
         return None
 
 
-def origin_link():
-    """t3code:// link to the T3 Code thread this reply came from, or None outside T3 Code."""
-    thread = os.environ.get("T3CODE_THREAD_ID")
-    try:
-        env = open(os.path.expanduser("~/.t3/userdata/environment-id")).read().strip()
-    except OSError:
+def desktop_session_dirs():
+    """Folders where the Claude desktop app keeps one record per Code session."""
+    if WINDOWS:
+        roots = [os.path.join(os.environ.get("APPDATA", ""), "Claude")]
+        # the Microsoft Store package keeps %APPDATA% inside its own folder
+        roots += glob.glob(os.path.join(os.environ.get("LOCALAPPDATA", ""), "Packages", "Claude_*",
+                                        "LocalCache", "Roaming", "Claude"))
+    elif LINUX:  # no official Linux build; community builds keep the Electron default folder
+        roots = [os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "Claude")]
+    else:
+        roots = [os.path.expanduser("~/Library/Application Support/Claude")]
+    return [os.path.join(r, "claude-code-sessions") for r in roots]
+
+
+def desktop_session_link(session_id):
+    """claude:// link that opens this Claude Code session in the Claude desktop app, or None.
+    The hook knows the CLI's session id; the app names the same session `local_<uuid>` in its
+    own record, which says which CLI session it wraps."""
+    if not session_id:
         return None
-    return f"t3code://threads/{env}/{thread}" if thread and env else None
+    for root in desktop_session_dirs():
+        for path in glob.glob(os.path.join(root, "*", "*", "local_*.json")):
+            try:
+                with open(path, encoding="utf-8") as f:
+                    record = json.load(f)
+            except (OSError, ValueError):
+                continue
+            if isinstance(record, dict) and record.get("cliSessionId") == session_id:
+                app_id = record.get("sessionId") or os.path.basename(path)[:-5]
+                return f"claude://code/continue?session={app_id}"
+    return None
+
+
+def origin_link(session_id=None):
+    """Link to the session this reply came from, so the island can jump back to it: the T3 Code
+    thread, or the Claude desktop app's session. None for a terminal session, which has no link."""
+    thread = os.environ.get("T3CODE_THREAD_ID")
+    if thread:
+        try:
+            env = open(os.path.expanduser("~/.t3/userdata/environment-id"), encoding="utf-8").read().strip()
+        except OSError:
+            return None
+        return f"t3code://threads/{env}/{thread}" if env else None
+    return desktop_session_link(session_id or os.environ.get("CLAUDE_CODE_SESSION_ID"))
 
 
 LEVEL_HZ = 30  # loudness samples per second, for the menu bar app's level bars
 
 
+def decode_cmd(mp3_path, wav):
+    """Command that decodes the MP3 to 8 kHz mono 16-bit WAV, or None (Windows has no stdlib MP3
+    decoder, nor Linux without ffmpeg; the app then animates without levels)."""
+    if LINUX:
+        ffmpeg = shutil.which("ffmpeg")
+        return ffmpeg and [ffmpeg, "-v", "quiet", "-y", "-i", mp3_path, "-ac", "1", "-ar", "8000",
+                           "-acodec", "pcm_s16le", wav]
+    if WINDOWS:
+        return None
+    return ["/usr/bin/afconvert", "-f", "WAVE", "-d", "LEI16@8000", "-c", "1", mp3_path, wav]
+
+
 def loudness(mp3_path):
     """Loudness of the clip, LEVEL_HZ values a second, each 0..1. Empty if it can't be decoded."""
     wav = mp3_path + ".wav"
+    cmd = decode_cmd(mp3_path, wav)
+    if not cmd:
+        return []
     try:
-        subprocess.run(["/usr/bin/afconvert", "-f", "WAVE", "-d", "LEI16@8000", "-c", "1", mp3_path, wav],
-                       check=True, capture_output=True, timeout=20)
+        subprocess.run(cmd, check=True, capture_output=True, timeout=20)
         with wave.open(wav) as w:
             samples = array("h", w.readframes(w.getnframes()))
             step = max(1, w.getframerate() // LEVEL_HZ)
@@ -158,7 +342,7 @@ def thread_title():
 def project_label(cwd):
     """What the island calls the source: the project folder's name, or for a scratch chat
     (whose folder is a date and an id) the thread's title."""
-    cwd = cwd.rstrip("/")
+    cwd = cwd.rstrip("/\\")
     if os.path.dirname(cwd) == SCRATCH:
         return thread_title() or "Scratch"
     return os.path.basename(cwd) or cwd
@@ -172,9 +356,9 @@ def mark_origin(cwd, speaking, levels=None, link=None, extra=None):
     if speaking and levels:
         info.update(levels=levels, levelHz=LEVEL_HZ, started=time.time())
     tmp = ORIGIN + ".tmp"
-    with open(tmp, "w") as f:
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(info, f)
-    os.replace(tmp, ORIGIN)
+    replace_file(tmp, ORIGIN)
 
 
 def save_last(text, cwd, audio, link=None):
@@ -187,7 +371,7 @@ def save_last(text, cwd, audio, link=None):
             f.write(audio)
     elif os.path.exists(mp3):
         os.remove(mp3)
-    with open(os.path.join(LAST_DIR, "last.json"), "w") as f:
+    with open(os.path.join(LAST_DIR, "last.json"), "w", encoding="utf-8") as f:
         json.dump({"text": text, "cwd": cwd, "link": link or origin_link(), "voice": voice_id()}, f)
 
 
@@ -195,27 +379,85 @@ STOPPED = os.path.join(HOME, "tts-stopped-at")  # time of the last Stop; anythin
 PLAYERS = os.path.join(HOME, "tts-players")     # one file per playing player process, named by its pid
 
 
+SAPI_SCRIPT = (  # reads UTF-8 text from stdin and speaks it with the system's default voice
+    "$r = New-Object IO.StreamReader([Console]::OpenStandardInput(), [Text.Encoding]::UTF8);"
+    "Add-Type -AssemblyName System.Speech;"
+    "(New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak($r.ReadToEnd())")
+
+
+LINUX_PLAYERS = [  # MP3 players, first found wins; each plays the file and exits, and dies on SIGTERM
+    # mpv reads the user's mpv.conf (keeping their audio device); these override the settings
+    # that would leave it paused at the end instead of exiting, holding the lock forever.
+    ("mpv", ["--no-video", "--no-terminal", "--really-quiet", "--keep-open=no", "--idle=no", "--loop-file=no"]),
+    ("ffplay", ["-nodisp", "-autoexit", "-loglevel", "quiet"]),
+    ("mpg123", ["-q"]),
+]
+LINUX_VOICES = [  # offline voices that read UTF-8 from stdin and speak it themselves, so a kill stops them.
+    ("espeak-ng", ["-b", "1", "--stdin"]),  # Not spd-say: it hands the text to a daemon, which Stop can't kill.
+    ("espeak", ["-b", "1", "--stdin"]),
+]
+
+
+def first_found(choices, *extra):
+    for name, args in choices:
+        path = shutil.which(name)
+        if path:
+            return [path, *args, *extra]
+    return None
+
+
 def player_cmd(audio_path):
+    """Command that plays the MP3 to the end, or None if this machine has no player for it."""
+    if WINDOWS:
+        return [sys.executable, os.path.abspath(__file__), "--play-file", audio_path]
+    if LINUX:
+        return first_found(LINUX_PLAYERS, audio_path)
     return ["/usr/bin/afplay", audio_path]
 
 
+def sapi_cmd(script=SAPI_SCRIPT):
+    return ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script]
+
+
 def say_cmd():
+    """Command that speaks UTF-8 text from stdin with the offline voice, or None (Linux without espeak)."""
+    if WINDOWS:
+        return sapi_cmd()
+    if LINUX:
+        return first_found(LINUX_VOICES)
     return ["/usr/bin/say", "-f", "-"]
+
+
+def play_file(path):
+    """Play an MP3 to the end through the Windows Media Control Interface. Runs as its own
+    process (--play-file), so Stop can end it by pid like afplay."""
+    import ctypes
+    mci = ctypes.windll.winmm.mciSendStringW
+    for command in (f'open "{path}" type mpegvideo alias claudevoice', "play claudevoice wait"):
+        code = mci(command, None, 0, 0)
+        if code:
+            mci("close claudevoice", None, 0, 0)
+            sys.exit(f"MCI error {code} on: {command}")
+    mci("close claudevoice", None, 0, 0)
 
 
 def stopped_since(started):
     """True if Stop was pressed after this reply or replay began, so it must not play."""
     try:
-        with open(STOPPED) as f:
+        with open(STOPPED, encoding="utf-8") as f:
             return float(f.read()) >= started
     except (OSError, ValueError):
         return False
 
 
 def run_player(cmd, text_input=None):
-    """Run a player and register its pid, so stop() can end exactly this process."""
+    """Run a player and register its pid, so stop() can end exactly this process.
+    No command (no voice installed on Linux) plays nothing."""
+    if not cmd:
+        return
     os.makedirs(PLAYERS, exist_ok=True)
-    p = subprocess.Popen(cmd, stdin=subprocess.PIPE if text_input is not None else None)
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE if text_input is not None else None,
+                         creationflags=0x08000000 if WINDOWS else 0)  # CREATE_NO_WINDOW
     marker = os.path.join(PLAYERS, str(p.pid))
     open(marker, "w").close()
     try:
@@ -228,9 +470,9 @@ def run_player(cmd, text_input=None):
 def stop():
     """Stop the reply that is playing and cancel every one already started or queued behind it.
     Replies that begin after this still play."""
-    with open(STOPPED + ".tmp", "w") as f:
+    with open(STOPPED + ".tmp", "w", encoding="utf-8") as f:
         f.write(repr(time.time()))
-    os.replace(STOPPED + ".tmp", STOPPED)
+    replace_file(STOPPED + ".tmp", STOPPED)
     try:
         pids = os.listdir(PLAYERS)
     except OSError:
@@ -238,7 +480,7 @@ def stop():
     for pid in pids:
         try:
             os.kill(int(pid), signal.SIGTERM)
-        except (ValueError, ProcessLookupError, PermissionError):
+        except (ValueError, OSError):  # not a pid, already gone, or not ours
             pass
         try:
             os.remove(os.path.join(PLAYERS, pid))
@@ -249,8 +491,8 @@ def stop():
 def play(text, cwd, audio_path, started, link=None):
     """Play one reply under the lock, so parallel sessions take turns.
     Skipped if muted, or if Stop was pressed after `started` (while it was fetched or queued)."""
-    with open(LOCK, "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with open(LOCK, "a") as lock:
+        lock_exclusive(lock)
         if os.path.exists(MUTE) or stopped_since(started):
             return
         try:
@@ -264,25 +506,23 @@ def play(text, cwd, audio_path, started, link=None):
             mark_origin(cwd, False, link=link)
 
 
-def speak(text, cwd, started=None):
+def speak(text, cwd, started=None, link=None):
     """Runs detached."""
     started = started or time.time()
     if muted():  # muted between the reply and now: spend nothing, keep the last reply as it was
         return
     audio = elevenlabs_audio(text)  # fetched before the lock, so it overlaps another reply playing
-    save_last(text, cwd, audio)
+    save_last(text, cwd, audio, link)
     if not audio:
-        return play(text, cwd, None, started)
-    with tempfile.NamedTemporaryFile(suffix=".mp3") as f:
-        f.write(audio)
-        f.flush()
-        play(text, cwd, f.name, started)
+        return play(text, cwd, None, started, link)
+    with temp_audio(audio) as path:
+        play(text, cwd, path, started, link)
 
 
-def note_muted(cwd, extra=None):
+def note_muted(cwd, extra=None, link=None):
     """Muted: nothing is fetched or played, but the island still shows what would have played,
     shaking once, so the user sees that Claude Voice is running and only muted."""
-    mark_origin(cwd, False, extra={"mutedAttempt": time.time(), **(extra or {})})
+    mark_origin(cwd, False, link=link, extra={"mutedAttempt": time.time(), **(extra or {})})
 
 
 PART_CHARS = 2500  # per ElevenLabs request: the first part starts fast, and Stop lands between parts
@@ -313,8 +553,8 @@ def read_aloud(text, cwd, title, link=None):
     def fetch(i):
         fetched[i] = None if muted() else elevenlabs_audio(parts[i])
 
-    with open(LOCK, "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with open(LOCK, "a") as lock:
+        lock_exclusive(lock)
         try:
             nxt = threading.Thread(target=fetch, args=(0,), daemon=True)
             nxt.start()
@@ -331,11 +571,9 @@ def read_aloud(text, cwd, title, link=None):
                     mark_origin(cwd, True, link=link, extra=extra)
                     run_player(say_cmd(), part)
                 else:
-                    with tempfile.NamedTemporaryFile(suffix=".mp3") as f:
-                        f.write(audio)
-                        f.flush()
-                        mark_origin(cwd, True, loudness(f.name), link, extra)
-                        run_player(player_cmd(f.name))
+                    with temp_audio(audio) as path:
+                        mark_origin(cwd, True, loudness(path), link, extra)
+                        run_player(player_cmd(path))
                 # Checked here too, so a Stop doesn't wait for the next part's download.
                 if stopped_since(started):
                     return
@@ -349,7 +587,7 @@ def replay():
     if muted():
         return
     try:
-        last = json.load(open(os.path.join(LAST_DIR, "last.json")))
+        last = json.load(open(os.path.join(LAST_DIR, "last.json"), encoding="utf-8"))
     except (OSError, ValueError):
         return
     if last.get("voice") != voice_id():
@@ -371,14 +609,15 @@ def voices_file():
 def voice_info(voice):
     """The voice's entry in tts-voices.json: name, kind, and an optional greeting in its own language."""
     try:
-        return next((v for v in json.load(open(voices_file())) if v["id"] == voice), {})
+        return next((v for v in json.load(open(voices_file(), encoding="utf-8")) if v["id"] == voice), {})
     except (OSError, ValueError):
         return {}
 
 
 def preview_line(voice):
     if voice == "say":
-        return ("Hi, this is how your replies will sound. I'm the voice built into your Mac. "
+        machine = "PC" if WINDOWS else "computer" if LINUX else "Mac"
+        return (f"Hi, this is how your replies will sound. I'm the offline voice on your {machine}. "
                 "I'm not as natural as ElevenLabs, but I work offline and I cost nothing.")
     info = voice_info(voice)
     name = info.get("name", "a custom voice")
@@ -412,6 +651,13 @@ def preview():
 
 
 def main():
+    for stream in (sys.stdin, sys.stdout, sys.stderr):  # Windows defaults to the ANSI code page
+        try:
+            stream.reconfigure(encoding="utf-8")
+        except (AttributeError, ValueError):
+            pass
+    if sys.argv[1:2] == ["--play-file"]:
+        return play_file(sys.argv[2])
     if sys.argv[1:] == ["--preview"]:
         return preview()
     if sys.argv[1:] == ["--replay"]:
@@ -427,28 +673,26 @@ def main():
             return
         if os.path.exists(MUTE):
             note_muted(os.getcwd(), {"kind": "request", "title": title})
-            sys.exit("Claude Voice is muted; nothing will play. Unmute first (rm ~/.claude/tts-off).")
-        worker = subprocess.Popen(
-            [sys.executable, os.path.abspath(__file__), "--say-worker", title, os.getcwd(), origin_link() or ""],
-            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, start_new_session=True)
+            sys.exit("Claude Voice is muted; nothing will play. Unmute first (delete ~/.claude/tts-off).")
+        worker = spawn_detached(
+            [sys.executable, os.path.abspath(__file__), "--say-worker", title, os.getcwd(), origin_link() or ""])
         worker.stdin.write(text.encode())
         worker.stdin.close()
         return
     if sys.argv[1:2] == ["--worker"]:
-        return speak(sys.stdin.read(), sys.argv[2] if len(sys.argv) > 2 else "")
+        return speak(sys.stdin.read(), sys.argv[2] if len(sys.argv) > 2 else "",
+                     link=sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else None)
     payload = json.load(sys.stdin)
     text = clean(payload.get("last_assistant_message") or "")
     if sys.argv[1:] == ["--print"]:
         return print(text)
     if not text:
         return
+    link = origin_link(payload.get("session_id"))
     if os.path.exists(MUTE):
-        return note_muted(payload.get("cwd") or os.getcwd())
-    worker = subprocess.Popen(
-        [sys.executable, os.path.abspath(__file__), "--worker", payload.get("cwd") or os.getcwd()],
-        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL, start_new_session=True)
+        return note_muted(payload.get("cwd") or os.getcwd(), link=link)
+    worker = spawn_detached(
+        [sys.executable, os.path.abspath(__file__), "--worker", payload.get("cwd") or os.getcwd(), link or ""])
     worker.stdin.write(text.encode())
     worker.stdin.close()
 

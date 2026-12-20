@@ -1,12 +1,14 @@
 """Tests for speak-reply.py: what each Claude Voice button does to playback.
 
 Run: python3 hook/test_speak_reply.py
-Players are real processes (`sleep` stands in for afplay and say) so Stop is tested
-against something actually running. ElevenLabs is stubbed; no credits are spent.
+Players are real processes (a Python sleep stands in for afplay, say and their Windows and
+Linux equivalents, so the suite runs on all three) so Stop is tested against something actually running. ElevenLabs is stubbed; no credits are spent.
 """
 import importlib.util
+import io
 import json
 import os
+import sys
 import tempfile
 import threading
 import time
@@ -18,7 +20,14 @@ hook = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(hook)
 
 REAL_AUDIO = hook.elevenlabs_audio  # the real fetch, before Base stubs it, for the no-request test
+REAL_PLAYER, REAL_SAY, REAL_LOUDNESS = hook.player_cmd, hook.say_cmd, hook.loudness  # for OnLinux
+REAL_DESKTOP_DIRS = hook.desktop_session_dirs
 LONG = "4"  # seconds a fake reply "plays"; Stop must end it long before this
+
+
+def sleeper(seconds):
+    """A stand-in player: reads stdin to the end (like `say -f -`), then 'plays' for a while."""
+    return [sys.executable, "-c", f"import sys, time; sys.stdin.read() if not sys.stdin.isatty() else 0; time.sleep({seconds})"]
 
 
 class Base(unittest.TestCase):
@@ -30,8 +39,8 @@ class Base(unittest.TestCase):
                                PLAYERS="players", USER_VOICES="my-voices.json",
                                DEFAULT_VOICES="default-voices.json").items():
             setattr(hook, name, os.path.join(d, path))
-        hook.player_cmd = lambda path: ["/bin/sleep", LONG]
-        hook.say_cmd = lambda: ["/bin/sh", "-c", f"cat >/dev/null; exec /bin/sleep {LONG}"]
+        hook.player_cmd = lambda path: [sys.executable, "-c", f"import time; time.sleep({LONG})"]
+        hook.say_cmd = lambda: sleeper(LONG)
         hook.loudness = lambda path: [0.5]
         self.fetches = []
 
@@ -212,7 +221,7 @@ class Muted(Base):
         self.assertLessEqual(len(self.fetches), n, "fetched another part after mute")
 
     def run_main(self, argv, stdin):
-        import io, sys
+        import io
         old = sys.argv, sys.stdin
         sys.argv, sys.stdin = ["speak-reply.py"] + argv, io.StringIO(stdin)
         try:
@@ -275,6 +284,88 @@ class ProjectLabel(Base):
         self.assertEqual(json.load(open(hook.ORIGIN))["project"], "acme-shop")
 
 
+class DesktopLink(Base):
+    """Replies from the Claude desktop app link back to that app's session, not a T3 Code thread."""
+
+    def setUp(self):
+        super().setUp()
+        self.sessions = os.path.join(self.dir, "claude-code-sessions")
+        hook.desktop_session_dirs = lambda: [self.sessions]
+        self._env = dict(os.environ)
+        self._spawn = hook.spawn_detached
+        for k in ("T3CODE_THREAD_ID", "CLAUDE_CODE_SESSION_ID"):
+            os.environ.pop(k, None)
+
+    def tearDown(self):
+        hook.spawn_detached = self._spawn
+        os.environ.clear()
+        os.environ.update(self._env)
+
+    def record(self, app_id, cli_id):
+        folder = os.path.join(self.sessions, "account", "org")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, f"{app_id}.json"), "w") as f:
+            json.dump({"sessionId": app_id, "cliSessionId": cli_id}, f)
+
+    def test_a_desktop_session_opens_through_its_app_session_id(self):
+        self.record("local_aaa-111", "cli-1")
+        self.record("local_bbb-222", "cli-2")
+        self.assertEqual(hook.origin_link("cli-2"), "claude://code/continue?session=local_bbb-222")
+
+    def test_a_terminal_session_has_no_link(self):
+        self.record("local_aaa-111", "cli-1")
+        self.assertIsNone(hook.origin_link("not-in-the-app"))
+        self.assertIsNone(hook.origin_link(None))
+
+    def test_no_desktop_app_means_no_link_and_no_error(self):
+        self.assertIsNone(hook.origin_link("cli-1"))
+
+    def test_a_broken_record_is_skipped(self):
+        folder = os.path.join(self.sessions, "a", "b")
+        os.makedirs(folder)
+        open(os.path.join(folder, "local_bad.json"), "w").write("{nope")
+        self.record("local_ok-1", "cli-1")
+        self.assertEqual(hook.origin_link("cli-1"), "claude://code/continue?session=local_ok-1")
+
+    def test_read_aloud_finds_its_session_from_the_environment(self):
+        self.record("local_ccc-333", "cli-3")
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "cli-3"
+        self.assertEqual(hook.origin_link(), "claude://code/continue?session=local_ccc-333")
+
+    def test_a_t3_code_thread_wins_over_the_desktop_lookup(self):
+        self.record("local_aaa-111", "cli-1")
+        os.environ["T3CODE_THREAD_ID"] = "thread-1"
+        link = hook.origin_link("cli-1")
+        self.assertTrue(link is None or link.startswith("t3code://"))
+
+    def test_the_island_gets_the_link_in_the_origin_file(self):
+        hook.mark_origin("/Users/x/proj", False, link="claude://code/continue?session=local_aaa-111")
+        self.assertEqual(json.load(open(hook.ORIGIN))["link"], "claude://code/continue?session=local_aaa-111")
+
+    def test_a_muted_reply_still_carries_the_link(self):
+        hook.note_muted("/Users/x/proj", link="claude://code/continue?session=local_aaa-111")
+        self.assertEqual(json.load(open(hook.ORIGIN))["link"], "claude://code/continue?session=local_aaa-111")
+
+    def test_the_hook_hands_the_link_to_its_worker(self):
+        self.record("local_ddd-444", "cli-4")
+        spawned = []
+
+        class Worker:
+            class stdin:
+                write = staticmethod(lambda b: None)
+                close = staticmethod(lambda: None)
+        hook.spawn_detached = lambda args: spawned.append(args) or Worker
+        payload = json.dumps({"last_assistant_message": "Hello there.", "cwd": "/Users/x/proj", "session_id": "cli-4"})
+        old_stdin, old_argv = sys.stdin, sys.argv
+        try:
+            sys.stdin = io.StringIO(payload)
+            sys.argv = ["speak-reply.py"]
+            hook.main()
+        finally:
+            sys.stdin, sys.argv = old_stdin, old_argv
+        self.assertEqual(spawned[0][-1], "claude://code/continue?session=local_ddd-444")
+
+
 class ReadAloud(Base):
     """speak-reply.py --say: an agent sends any text (a story, a doc) to be read in full."""
 
@@ -282,7 +373,7 @@ class ReadAloud(Base):
         return " ".join(f"Sentence number {i} of the story goes on for a little while." for i in range(sentences))
 
     def test_long_text_is_read_in_full_in_parts(self):
-        hook.player_cmd = lambda path: ["/bin/sleep", "0.05"]
+        hook.player_cmd = lambda path: [sys.executable, "-c", "import time; time.sleep(0.05)"]
         text = self.story(400)  # ~25k characters, far past the 600 a reply is cut to
         hook.read_aloud(text, "/p", "Bedtime story")
         spoken = "".join(t for _, t in self.fetches)
@@ -326,10 +417,238 @@ class ReadAloud(Base):
         self.assertFalse(self.speaking_flag())
 
     def test_a_reply_does_not_replace_the_last_reply_for_replay(self):
-        hook.player_cmd = lambda path: ["/bin/sleep", "0.05"]
+        hook.player_cmd = lambda path: [sys.executable, "-c", "import time; time.sleep(0.05)"]
         hook.speak("the reply", "/p")
         hook.read_aloud(self.story(3), "/p", "Story")
         self.assertEqual(json.load(open(os.path.join(hook.LAST_DIR, "last.json")))["text"], "the reply")
+
+
+class Portable(Base):
+    """The parts that differ between macOS and Windows, run on whichever OS this is."""
+
+    def test_windows_paths_are_read_as_their_last_name(self):
+        text = hook.clean("Edit C:\\Users\\jp\\proj\\app.py and \\\\server\\share\\notes.txt next.")
+        self.assertEqual(text, "Edit app.py and notes.txt next.")
+
+    def test_a_windows_project_folder_keeps_its_name(self):
+        hook.mark_origin("C:\\Users\\jp\\proj\\acme-shop\\", False)
+        label = json.load(open(hook.ORIGIN))["project"]
+        # On Windows os.path splits backslashes; elsewhere the whole string is one name.
+        self.assertEqual(label, "acme-shop" if hook.WINDOWS else "C:\\Users\\jp\\proj\\acme-shop")
+
+    def test_temp_audio_can_be_opened_by_name_while_it_exists_and_is_removed_after(self):
+        with hook.temp_audio(b"abc") as path:
+            self.assertEqual(open(path, "rb").read(), b"abc")
+        self.assertFalse(os.path.exists(path))
+
+    def test_replace_file_overwrites_an_existing_file(self):
+        a, b = os.path.join(self.dir, "a"), os.path.join(self.dir, "b")
+        open(a, "w").write("new")
+        open(b, "w").write("old")
+        hook.replace_file(a, b)
+        self.assertEqual(open(b).read(), "new")
+
+    def test_the_lock_makes_a_second_holder_wait(self):
+        order = []
+        with open(hook.LOCK, "w") as first:
+            hook.lock_exclusive(first)
+
+            def second():
+                with open(hook.LOCK, "w") as f:
+                    hook.lock_exclusive(f)
+                    order.append("second")
+            t = self.start(second)
+            time.sleep(0.3)
+            order.append("first released")
+        t.join(3)
+        self.assertEqual(order, ["first released", "second"])
+
+    def test_the_environment_key_is_ignored_on_macOS(self):
+        os.environ["ELEVENLABS_API_KEY"] = "sk-from-env"
+        self.addCleanup(os.environ.pop, "ELEVENLABS_API_KEY", None)
+        if sys.platform == "darwin":
+            self.assertNotEqual(hook.elevenlabs_key(), "sk-from-env")
+
+    def test_non_ascii_text_survives_the_trip_to_the_worker(self):
+        import subprocess
+        out = subprocess.run([sys.executable, "-c",
+                              "import sys; sys.stdin.reconfigure(encoding='utf-8'); print(len(sys.stdin.read()))"],
+                             input="Привет, мир".encode("utf-8"), capture_output=True)
+        self.assertEqual(out.stdout.strip(), b"11")
+
+    def test_worker_is_started_detached_with_a_stdin_pipe(self):
+        w = hook.spawn_detached([sys.executable, "-c", "import sys; sys.exit(0 if sys.stdin.read() == 'hi' else 1)"])
+        w.stdin.write(b"hi")
+        w.stdin.close()
+        self.assertEqual(w.wait(5), 0)
+
+
+@unittest.skipUnless(hook.WINDOWS, "Windows only")
+class OnWindows(Base):
+    """Checked on a Windows machine or the Windows CI job, never on macOS."""
+
+    def test_the_key_is_read_from_credential_manager(self):
+        import subprocess
+        subprocess.run(["cmdkey", "/generic:claude-voice-test", "/user:claude-voice", "/pass:s3cret-Key"],
+                       check=True, capture_output=True)
+        self.addCleanup(subprocess.run, ["cmdkey", "/delete:claude-voice-test"], capture_output=True)
+        self.assertEqual(hook.windows_credential("claude-voice-test"), "s3cret-Key")
+
+    def test_the_key_can_come_from_the_environment(self):
+        os.environ["ELEVENLABS_API_KEY"] = " sk-from-env "
+        self.addCleanup(os.environ.pop, "ELEVENLABS_API_KEY", None)
+        self.assertEqual(hook.elevenlabs_key(), "sk-from-env")
+
+    def test_a_missing_credential_is_an_empty_key(self):
+        self.assertEqual(hook.windows_credential("claude-voice-no-such-entry"), "")
+
+    def test_the_windows_voice_reads_utf8_from_stdin(self):
+        import subprocess
+        quiet = hook.SAPI_SCRIPT.replace("(New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak(",
+            "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.SetOutputToNull(); $s.Speak(")
+        done = subprocess.run(hook.sapi_cmd(quiet), input="Привет, мир. Bonjour, où êtes-vous?".encode("utf-8"),
+                              capture_output=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr.decode(errors="replace"))
+
+    def test_a_player_started_with_the_detached_flags_still_gets_its_stdin(self):
+        w = hook.spawn_detached([sys.executable, "-c", "import sys; sys.exit(0 if sys.stdin.read() == 'hi' else 1)"])
+        w.stdin.write(b"hi")
+        w.stdin.close()
+        self.assertEqual(w.wait(10), 0)
+
+
+@unittest.skipUnless(hook.LINUX, "Linux only")
+class OnLinux(Base):
+    """The Linux player, voice, key and levels, found the way the hook finds them: on PATH.
+    Checked in a Linux container or the Linux CI job, never on macOS."""
+
+    def setUp(self):
+        super().setUp()
+        hook.player_cmd, hook.say_cmd = REAL_PLAYER, REAL_SAY
+        self.bin = os.path.join(self.dir, "bin")
+        os.makedirs(self.bin)
+        self._path = os.environ["PATH"]
+        os.environ["PATH"] = self.bin
+        self.addCleanup(os.environ.__setitem__, "PATH", self._path)
+        for k in ("ELEVENLABS_API_KEY", "XDG_CONFIG_HOME"):
+            if k in os.environ:
+                self.addCleanup(os.environ.__setitem__, k, os.environ.pop(k))
+        hook.KEY_FILE = os.path.join(self.dir, "elevenlabs-key")
+
+    def fake(self, name, script="exit 0"):
+        path = os.path.join(self.bin, name)
+        with open(path, "w") as f:
+            f.write("#!/bin/sh\n" + script + "\n")
+        os.chmod(path, 0o755)
+        return path
+
+    def test_mpv_is_preferred_and_plays_without_video_or_terminal(self):
+        self.fake("mpg123")
+        mpv = self.fake("mpv")
+        self.assertEqual(hook.player_cmd("/t/a.mp3"), [mpv, "--no-video", "--no-terminal", "--really-quiet",
+                                                       "--keep-open=no", "--idle=no", "--loop-file=no", "/t/a.mp3"])
+
+    def test_without_mpv_ffplay_plays_and_exits_at_the_end(self):
+        self.fake("mpg123")
+        ffplay = self.fake("ffplay")
+        self.assertEqual(hook.player_cmd("/t/a.mp3"), [ffplay, "-nodisp", "-autoexit", "-loglevel", "quiet", "/t/a.mp3"])
+
+    def test_no_player_means_no_elevenlabs_request(self):
+        import urllib.request
+        sent = []
+        old = urllib.request.urlopen
+        urllib.request.urlopen = lambda *a, **k: sent.append(a) or (_ for _ in ()).throw(OSError("stub"))
+        self.addCleanup(setattr, urllib.request, "urlopen", old)
+        os.environ["ELEVENLABS_API_KEY"] = "sk-test"
+        self.assertIsNone(REAL_AUDIO("hello"))
+        self.assertEqual(sent, [], "fetched audio nothing can play")
+        self.fake("mpg123")
+        REAL_AUDIO("hello")
+        self.assertEqual(len(sent), 1, "with a player the request should go out")
+
+    def test_espeak_ng_reads_utf8_from_stdin(self):
+        espeak = self.fake("espeak-ng")
+        self.fake("espeak")
+        self.assertEqual(hook.say_cmd(), [espeak, "-b", "1", "--stdin"])
+
+    def test_no_voice_installed_plays_nothing_and_still_finishes(self):
+        hook.elevenlabs_audio = lambda text: None
+        hook.speak("hello", "/p/acme-shop")
+        self.assertEqual(self.played, ["hello"])
+        self.assertFalse(self.speaking_flag())
+        self.assertFalse(self.playing())
+
+    def test_the_key_comes_from_the_environment_first(self):
+        os.environ["ELEVENLABS_API_KEY"] = " sk-env "
+        self.fake("secret-tool", "echo sk-keyring")
+        self.assertEqual(hook.elevenlabs_key(), "sk-env")
+
+    def test_then_from_the_secret_service(self):
+        self.fake("secret-tool", '[ "$*" = "lookup service elevenlabs" ] && echo sk-keyring')
+        open(hook.KEY_FILE, "w").write("sk-file")
+        self.assertEqual(hook.elevenlabs_key(), "sk-keyring")
+
+    def test_then_from_the_key_file(self):
+        self.fake("secret-tool", "exit 1")
+        open(hook.KEY_FILE, "w").write("sk-file\n")
+        self.assertEqual(hook.elevenlabs_key(), "sk-file")
+
+    def test_no_key_anywhere_is_an_empty_key(self):
+        self.assertEqual(hook.elevenlabs_key(), "")
+
+    def test_desktop_sessions_are_looked_up_under_xdg_config_home(self):
+        os.environ["XDG_CONFIG_HOME"] = "/x/config"
+        self.assertEqual(REAL_DESKTOP_DIRS(), ["/x/config/Claude/claude-code-sessions"])
+
+
+@unittest.skipUnless(hook.LINUX and REAL_SAY(), "needs Linux with espeak-ng or espeak")
+class LinuxVoice(Base):
+    def test_the_offline_voice_reads_utf8_from_stdin(self):
+        import subprocess
+        done = subprocess.run(REAL_SAY() + ["--stdout"], input="Привет, мир. Bonjour, où êtes-vous?".encode("utf-8"),
+                              capture_output=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr.decode(errors="replace"))
+        self.assertEqual(done.stdout[:4], b"RIFF")
+
+
+@unittest.skipUnless(hook.LINUX and hook.shutil.which("ffmpeg"), "needs Linux with ffmpeg")
+class LinuxLevels(Base):
+    def test_ffmpeg_turns_an_mp3_into_levels(self):
+        import subprocess
+        mp3 = os.path.join(self.dir, "tone.mp3")
+        subprocess.run(["ffmpeg", "-v", "quiet", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", mp3], check=True)
+        levels = REAL_LOUDNESS(mp3)
+        self.assertGreater(len(levels), 20)
+        self.assertGreater(max(levels), 0.5)
+        self.assertFalse(os.path.exists(mp3 + ".wav"))
+
+    def tone(self):
+        import subprocess
+        mp3 = os.path.join(self.dir, "tone.mp3")
+        subprocess.run(["ffmpeg", "-v", "quiet", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", mp3], check=True)
+        return mp3
+
+    def play_to_the_end(self, name, extra_args=(), env=None):
+        """The real player with the hook's flags plays a one-second clip and exits on its own,
+        even with a user config that would keep it open, which would hold the lock forever."""
+        import subprocess
+        cmd = [hook.shutil.which(name), *extra_args, *dict(hook.LINUX_PLAYERS)[name], self.tone()]
+        started = time.time()
+        done = subprocess.run(cmd, capture_output=True, timeout=20,
+                              env={**os.environ, **(env or {})})
+        self.assertEqual(done.returncode, 0, done.stderr.decode(errors="replace"))
+        self.assertLess(time.time() - started, 15)
+
+    @unittest.skipUnless(hook.shutil.which("mpv"), "needs mpv")
+    def test_mpv_exits_at_the_end_despite_keep_open_in_the_users_config(self):
+        conf = os.path.join(self.dir, "mpv")
+        os.makedirs(conf)
+        open(os.path.join(conf, "mpv.conf"), "w").write("keep-open=yes\nidle=yes\n")
+        self.play_to_the_end("mpv", ["--ao=null"], {"MPV_HOME": conf})
+
+    @unittest.skipUnless(hook.shutil.which("ffplay"), "needs ffplay")
+    def test_ffplay_exits_at_the_end(self):
+        self.play_to_the_end("ffplay", env={"SDL_AUDIODRIVER": "dummy"})
 
 
 if __name__ == "__main__":
