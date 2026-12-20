@@ -205,3 +205,20 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12
   .sessions .hit { box-shadow: 0 0 0 2px var(--blue); }
   .sessions em { opacity: 1; }
 }
+
+/* ---------- Download ---------- */
+.dl {
+  display: inline-flex; align-items: center; gap: 10px; min-height: 52px; padding: 0 24px;
+  background: var(--ink); color: var(--bg); text-decoration: none; border-radius: 10px;
+  font-weight: 800; font-variation-settings: var(--wide); font-size: 18px;
+}
+.dl::before { content: ""; width: 14px; height: 16px; background: currentColor; clip-path: polygon(35% 0, 65% 0, 65% 45%, 100% 45%, 50% 85%, 0 45%, 35% 45%); box-shadow: none; }
+.dl:hover { background: var(--blue); color: #fff; }
+.dl:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+.get { margin-top: 24px; }
+.get .small { margin-top: 12px; }
+.os .dl { margin: 4px 0 24px; }
+.steps { padding-left: 1.3em; margin: 0 0 20px; }
+.steps li { margin-bottom: 14px; padding-left: 4px; }
+.steps .code { margin-top: 10px; }
+.dl b { font-weight: inherit; }
