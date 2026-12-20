@@ -13,11 +13,14 @@ app=1
 [[ "${1:-}" == "--no-app" ]] && app=0
 
 [[ "$(uname)" == Linux ]] || { echo "This installer is for Linux. On macOS run ./install.sh; on Windows windows\\install.ps1."; exit 1; }
-python=$(command -v python3 || true)
+# The system Python first: a pyenv or mise shim on PATH would make the hook's interpreter
+# depend on the project it runs in, and may lack tkinter. The hook needs only the standard library.
+python=/usr/bin/python3
+[[ -x "$python" ]] || python=$(command -v python3 || true)
 [[ -n "$python" ]] || { echo "python3 not found. Install it with your package manager, then run this again."; exit 1; }
 
 # What to tell the user to install, in their package manager's words.
-if command -v pacman >/dev/null; then pkgs=(sudo pacman -S --needed tk mpv espeak-ng ffmpeg)
+if command -v pacman >/dev/null; then pkgs=(sudo pacman -S --needed tk mpv espeak-ng ffmpeg xorg-xwayland)
 elif command -v apt-get >/dev/null; then pkgs=(sudo apt install python3-tk mpv espeak-ng ffmpeg)
 elif command -v dnf >/dev/null; then pkgs=(sudo dnf install python3-tkinter mpv espeak-ng ffmpeg-free)
 elif command -v zypper >/dev/null; then pkgs=(sudo zypper install python3-tk mpv espeak-ng ffmpeg)
@@ -64,7 +67,7 @@ EOF
       setsid "$python" "$claude/claude-voice/claude_voice_overlay.pyw" </dev/null >/dev/null 2>&1 &
       echo "✓ pill started, and set to start at login ($autostart/claude-voice.desktop)"
     else
-      echo "• No X display (\$DISPLAY is empty): the pill needs X11 or XWayland. It is set to start at login."
+      echo "• No X display (\$DISPLAY is empty): the pill needs X11 or XWayland (on Arch: xorg-xwayland). It is set to start at login."
     fi
     if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]]; then
       echo "  Hyprland: if your session doesn't run XDG autostart entries, add to hyprland.conf:"

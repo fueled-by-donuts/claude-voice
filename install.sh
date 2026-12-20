@@ -10,7 +10,7 @@ claude=${CLAUDE_DIR:-$HOME/.claude}
 build_app=1
 [[ "${1:-}" == "--no-app" ]] && build_app=0
 
-[[ "$(uname)" == Darwin ]] || { echo "Claude Voice needs macOS."; exit 1; }
+[[ "$(uname)" == Darwin ]] || { echo "This installer is for macOS. On Linux run linux/install.sh; on Windows windows\\install.ps1."; exit 1; }
 command -v python3 >/dev/null || { echo "python3 not found. Install the Xcode command line tools: xcode-select --install"; exit 1; }
 if (( build_app )); then
   command -v swiftc >/dev/null || { echo "swiftc not found. Install the Xcode command line tools: xcode-select --install"; exit 1; }

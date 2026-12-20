@@ -7,7 +7,7 @@ Hear Claude Code's replies out loud, see what's playing, and jump back to the se
 | Spoken replies | ElevenLabs, or the macOS voice | ElevenLabs, or the Windows voice | ElevenLabs (through mpv, ffplay or mpg123), or espeak-ng |
 | Display | Notch island, or a floating pill | Floating pill at the top centre | Floating pill at the top centre (X11, or XWayland under Wayland) |
 | Jump to the session | Yes | Yes | Yes, where the app registers its link type |
-| Works with | T3 Code, Claude desktop app | T3 Code, Claude desktop app | T3 Code |
+| Works with | T3 Code, Claude desktop app | T3 Code, Claude desktop app | T3 Code (not yet checked on Linux) |
 
 The Windows version has been tested by its unit tests and on GitHub's Windows runners, not yet on a Windows machine. The Linux version has been tested in Ubuntu (arm64) and Arch containers with a virtual display, not yet on a real Linux desktop.
 
@@ -92,7 +92,7 @@ Or without git: download [windows-port.zip](https://github.com/fueled-by-donuts/
 Install the packages first. On Arch and Omarchy:
 
 ```sh
-sudo pacman -S --needed git python tk mpv espeak-ng ffmpeg
+sudo pacman -S --needed git python tk mpv espeak-ng ffmpeg xorg-xwayland
 ```
 
 On Debian or Ubuntu: `sudo apt install git python3-tk mpv espeak-ng ffmpeg`. On Fedora: `sudo dnf install git python3-tkinter mpv espeak-ng ffmpeg-free`.
@@ -112,10 +112,10 @@ git clone -b linux-port https://github.com/fueled-by-donuts/claude-voice ~/claud
 
 It is pure Python, so the same steps work on x86-64 and arm64, with nothing to build.
 
-`linux/install.sh` links the hook and the `read-aloud` skill into `~/.claude` (edits to the clone are live), registers the Stop hook in `~/.claude/settings.json` in exec form, starts the pill, and adds `~/.config/autostart/claude-voice.desktop` so it starts at login. It then lists which player, voice and ElevenLabs key it found, and the command that installs anything missing. Remove everything with `linux/uninstall.sh`.
+`linux/install.sh` uses `/usr/bin/python3` when it exists, so a pyenv or mise shim doesn't decide which Python runs the hook. It links the hook and the `read-aloud` skill into `~/.claude` (edits to the clone are live), registers the Stop hook in `~/.claude/settings.json` in exec form, starts the pill, and adds `~/.config/autostart/claude-voice.desktop` so it starts at login. It then lists which player, voice and ElevenLabs key it found, and the command that installs anything missing. Remove everything with `linux/uninstall.sh`.
 
 - **Voice:** without an ElevenLabs key, replies use espeak-ng. Store a key in the Secret Service with `secret-tool store --label=ElevenLabs service elevenlabs`, or in a file: `(umask 077; printf %s YOUR_KEY > ~/.claude/elevenlabs-key)`. `ELEVENLABS_API_KEY` works too, but a hook launched from a desktop app usually doesn't see your shell's variables.
-- **Wayland:** the pill is a tkinter window, so on Wayland it runs through XWayland, which GNOME, KDE and Hyprland include. It has square corners and appears at the top centre of the whole X screen, which spans every monitor.
+- **Wayland:** the pill is a tkinter window, so on Wayland it runs through XWayland, which GNOME and KDE include; on Arch and Hyprland it is the `xorg-xwayland` package. It has square corners and appears at the top centre of the whole X screen, which spans every monitor.
 - **Hyprland:** if your session doesn't run XDG autostart entries, add `exec-once = python3 ~/.claude/claude-voice/claude_voice_overlay.pyw` to `hyprland.conf`.
 - **Jump to the session:** clicking the session's name runs `xdg-open` on its `t3code://` or `claude://` link, which works only if an installed app has registered that link type. The installer says whether one has. There is no official Claude desktop app for Linux; community builds that keep their data in `~/.config/Claude` are looked up the same way as on Mac and Windows.
 - **Not yet checked on a real desktop:** where the pill lands and whether it stays on top under each Wayland compositor, sharpness on HiDPI screens, autostart on each desktop, and playback through PipeWire or PulseAudio. Reports welcome.

@@ -386,7 +386,9 @@ SAPI_SCRIPT = (  # reads UTF-8 text from stdin and speaks it with the system's d
 
 
 LINUX_PLAYERS = [  # MP3 players, first found wins; each plays the file and exits, and dies on SIGTERM
-    ("mpv", ["--no-video", "--no-terminal", "--really-quiet"]),
+    # mpv reads the user's mpv.conf (keeping their audio device); these override the settings
+    # that would leave it paused at the end instead of exiting, holding the lock forever.
+    ("mpv", ["--no-video", "--no-terminal", "--really-quiet", "--keep-open=no", "--idle=no", "--loop-file=no"]),
     ("ffplay", ["-nodisp", "-autoexit", "-loglevel", "quiet"]),
     ("mpg123", ["-q"]),
 ]

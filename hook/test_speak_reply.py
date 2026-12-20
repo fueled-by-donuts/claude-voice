@@ -545,7 +545,8 @@ class OnLinux(Base):
     def test_mpv_is_preferred_and_plays_without_video_or_terminal(self):
         self.fake("mpg123")
         mpv = self.fake("mpv")
-        self.assertEqual(hook.player_cmd("/t/a.mp3"), [mpv, "--no-video", "--no-terminal", "--really-quiet", "/t/a.mp3"])
+        self.assertEqual(hook.player_cmd("/t/a.mp3"), [mpv, "--no-video", "--no-terminal", "--really-quiet",
+                                                       "--keep-open=no", "--idle=no", "--loop-file=no", "/t/a.mp3"])
 
     def test_without_mpv_ffplay_plays_and_exits_at_the_end(self):
         self.fake("mpg123")
@@ -620,6 +621,34 @@ class LinuxLevels(Base):
         self.assertGreater(len(levels), 20)
         self.assertGreater(max(levels), 0.5)
         self.assertFalse(os.path.exists(mp3 + ".wav"))
+
+    def tone(self):
+        import subprocess
+        mp3 = os.path.join(self.dir, "tone.mp3")
+        subprocess.run(["ffmpeg", "-v", "quiet", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", mp3], check=True)
+        return mp3
+
+    def play_to_the_end(self, name, extra_args=(), env=None):
+        """The real player with the hook's flags plays a one-second clip and exits on its own,
+        even with a user config that would keep it open, which would hold the lock forever."""
+        import subprocess
+        cmd = [hook.shutil.which(name), *extra_args, *dict(hook.LINUX_PLAYERS)[name], self.tone()]
+        started = time.time()
+        done = subprocess.run(cmd, capture_output=True, timeout=20,
+                              env={**os.environ, **(env or {})})
+        self.assertEqual(done.returncode, 0, done.stderr.decode(errors="replace"))
+        self.assertLess(time.time() - started, 15)
+
+    @unittest.skipUnless(hook.shutil.which("mpv"), "needs mpv")
+    def test_mpv_exits_at_the_end_despite_keep_open_in_the_users_config(self):
+        conf = os.path.join(self.dir, "mpv")
+        os.makedirs(conf)
+        open(os.path.join(conf, "mpv.conf"), "w").write("keep-open=yes\nidle=yes\n")
+        self.play_to_the_end("mpv", ["--ao=null"], {"MPV_HOME": conf})
+
+    @unittest.skipUnless(hook.shutil.which("ffplay"), "needs ffplay")
+    def test_ffplay_exits_at_the_end(self):
+        self.play_to_the_end("ffplay", env={"SDL_AUDIODRIVER": "dummy"})
 
 
 if __name__ == "__main__":
