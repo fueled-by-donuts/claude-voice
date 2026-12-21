@@ -65,6 +65,6 @@ begin
   if CurStep = ssPostInstall then begin
     Code := PowerShell('-File "' + ExpandConstant('{app}\windows\install.ps1') + '" -Python "' + ExpandConstant('{app}\python\python.exe') + '"');
     if Code <> 0 then
-      RaiseException('The files are installed, but Claude Voice could not be connected to Claude Code (code ' + IntToStr(Code) + '). Check that .claude\settings.json in your user folder is valid JSON, then run this installer again. The log is ' + ExpandConstant('{log}'));
+      RaiseException('The files are installed, but setup did not finish (code ' + IntToStr(Code) + '). If .claude\settings.json in your user folder is not valid JSON, fix it and run this installer again. The log is ' + ExpandConstant('{log}'));
   end;
 end;

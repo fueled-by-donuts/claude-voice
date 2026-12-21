@@ -51,7 +51,9 @@ if (-not $NoApp) {
         $pyw = Join-Path (Split-Path $python) "pythonw.exe"
         if (-not (Test-Path $pyw)) { $pyw = $python }
         $run = "`"$pyw`" `"$appDir\claude_voice_overlay.pyw`""
-        Set-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "ClaudeVoice" -Value $run
+        $runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+        if (-not (Test-Path $runKey)) { $null = New-Item -Path $runKey }  # a new Windows account has none
+        Set-ItemProperty -Path $runKey -Name "ClaudeVoice" -Value $run
         Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like "*claude_voice_overlay.pyw*" } |
             ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
         Start-Process -FilePath $pyw -ArgumentList "`"$appDir\claude_voice_overlay.pyw`""
