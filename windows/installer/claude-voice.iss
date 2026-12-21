@@ -24,6 +24,7 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 CloseApplications=no
+SetupLogging=yes
 
 [Files]
 Source: "..\..\dist\python\*"; DestDir: "{app}\python"; Flags: recursesubdirs ignoreversion
@@ -44,8 +45,9 @@ FinishedLabelNoIcons=Claude Voice is ready. Your next Claude Code reply will be 
 [Code]
 function PowerShell(Args: String): Integer;
 begin
-  if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
-              '-NoProfile -ExecutionPolicy Bypass ' + Args, '', SW_HIDE, ewWaitUntilTerminated, Result) then
+  { Logs what the script prints; SetupLogging keeps the log in %TEMP%. }
+  if not ExecAndLogOutput(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+                          '-NoProfile -ExecutionPolicy Bypass ' + Args, '', SW_HIDE, ewWaitUntilTerminated, Result, nil) then
     Result := -1;
 end;
 
@@ -63,6 +65,6 @@ begin
   if CurStep = ssPostInstall then begin
     Code := PowerShell('-File "' + ExpandConstant('{app}\windows\install.ps1') + '" -Python "' + ExpandConstant('{app}\python\python.exe') + '"');
     if Code <> 0 then
-      RaiseException('The files are installed, but Claude Voice could not be connected to Claude Code (code ' + IntToStr(Code) + '). Check that .claude\settings.json in your user folder is valid JSON, then run this installer again.');
+      RaiseException('The files are installed, but Claude Voice could not be connected to Claude Code (code ' + IntToStr(Code) + '). Check that .claude\settings.json in your user folder is valid JSON, then run this installer again. The log is ' + ExpandConstant('{log}'));
   end;
 end;
