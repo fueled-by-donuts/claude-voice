@@ -1,4 +1,5 @@
 # Removes what install.ps1 added. Leaves your voice list (~\.claude\tts-voices.json) and the stored ElevenLabs key.
+param([string]$Python)
 $ErrorActionPreference = "Continue"
 $root = Split-Path -Parent $PSScriptRoot
 . "$PSScriptRoot\common.ps1"
@@ -11,7 +12,7 @@ Remove-Item -Recurse -Force "$claude\claude-voice", "$claude\skills\read-aloud" 
 foreach ($f in "speak-reply.py", "test_speak_reply.py", "tts-voices.json") {
     Remove-Item -Force "$claude\hooks\$f" -ErrorAction SilentlyContinue
 }
-$python = Find-Python
+if (-not $Python) { $Python = Find-Python }
 if (-not $python) {
     Write-Host "Python not found, so the Stop hook in $claude\settings.json was not removed. Delete the speak-reply.py entry by hand."
     exit 1

@@ -11,15 +11,22 @@ Hear Claude Code's replies out loud, and see which session is talking. macOS, Wi
 
 ## Install
 
+Download it for [macOS](https://github.com/fueled-by-donuts/claude-voice/releases/latest/download/Claude-Voice.dmg) or [Windows](https://github.com/fueled-by-donuts/claude-voice/releases/latest/download/Claude-Voice-Setup.exe). Neither is signed with a paid certificate, so each system asks once before opening it:
+
+- **macOS 14+:** drag the app onto Applications and open it. When macOS blocks it, go to System Settings → Privacy & Security and click Open Anyway. It needs Apple's command line tools, and offers to install them. Uninstall from its menu bar icon.
+- **Windows 10+:** run the installer. If "Windows protected your PC" appears, click More info, then Run anyway. Python is included. Uninstall in Settings → Apps.
+
+### From source
+
 Paste this into Claude Code, with your system's installer from below:
 
 ```
 Set up https://github.com/fueled-by-donuts/claude-voice for me: clone it to ~/claude-voice and run <installer>
 ```
 
-Or run the commands yourself. Each installer is safe to run again; run it again after `git pull` to update. Releases are also on the [Releases](https://github.com/fueled-by-donuts/claude-voice/releases) page.
+Or run the commands yourself. Each installer is safe to run again; run it again after `git pull` to update.
 
-### macOS
+#### macOS
 
 Needs macOS 14+, Python 3 and the Xcode command line tools.
 
@@ -28,7 +35,7 @@ git clone https://github.com/fueled-by-donuts/claude-voice ~/claude-voice
 ~/claude-voice/install.sh
 ```
 
-### Windows
+#### Windows
 
 Needs Python 3.8+ (`winget install Python.Python.3.12`).
 
@@ -37,7 +44,7 @@ git clone https://github.com/fueled-by-donuts/claude-voice $HOME\claude-voice
 powershell -ExecutionPolicy Bypass -File $HOME\claude-voice\windows\install.ps1
 ```
 
-### Linux
+#### Linux
 
 Install the packages first. Arch or Omarchy: `sudo pacman -S --needed git python tk mpv espeak-ng ffmpeg xorg-xwayland`. Debian or Ubuntu: `sudo apt install git python3-tk mpv espeak-ng ffmpeg`.
 
@@ -48,7 +55,7 @@ git clone https://github.com/fueled-by-donuts/claude-voice ~/claude-voice
 
 On Hyprland, if the pill doesn't start at login, add `exec-once = python3 ~/.claude/claude-voice/claude_voice_overlay.pyw` to `hyprland.conf`.
 
-To uninstall, run `uninstall.sh`, `windows\uninstall.ps1` or `linux/uninstall.sh`.
+To uninstall a source install, run `uninstall.sh`, `windows\uninstall.ps1` or `linux/uninstall.sh`.
 
 ## ElevenLabs key
 
@@ -86,7 +93,7 @@ python3 hook/test_speak_reply.py && python3 hook/test_register_hook.py
 xvfb-run -a python3 pill/test_pill.py   # Linux
 ```
 
-CI runs these on macOS, Windows and Linux. To release, push a tag: `git tag v1.1.0 && git push origin v1.1.0`.
+CI runs these on macOS, Windows and Linux, and installs, runs and uninstalls both downloads. Build them with `app/build-dmg.sh` and `windows\installer\build.ps1`. To release both, push a tag: `git tag v1.1.0 && git push origin v1.1.0`.
 
 ## License
 

@@ -1,17 +1,19 @@
 # Sets Claude Voice up on Windows. Safe to run again.
-#   powershell -ExecutionPolicy Bypass -File windows\install.ps1 [-NoApp]
+#   powershell -ExecutionPolicy Bypass -File windows\install.ps1 [-NoApp] [-Python PATH]
 #   1. copies the hook, its voice list and the read-aloud skill into ~\.claude
 #   2. registers the Stop hook in ~\.claude\settings.json (backup kept next to it)
 #   3. copies the island app, starts it at login and now (skip with -NoApp)
 #   4. says whether an ElevenLabs key is stored; without one the Windows voice is used
-param([switch]$NoApp)
+#   -Python: use this python.exe instead of the one on PATH (the .exe installer brings its own)
+param([switch]$NoApp, [string]$Python)
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $claude = if ($env:CLAUDE_DIR) { $env:CLAUDE_DIR } else { Join-Path $env:USERPROFILE ".claude" }
 
 . "$PSScriptRoot\common.ps1"
 
-$python = Find-Python
+$bundled = [bool]$Python
+if (-not $bundled) { $Python = Find-Python }
 if (-not $python) {
     Write-Host "Python 3 not found. Install it (winget install Python.Python.3.12, or python.org), then run this again."
     exit 1
@@ -22,6 +24,14 @@ foreach ($f in "speak-reply.py", "test_speak_reply.py", "tts-voices.json") {
     Copy-Item "$root\hook\$f" "$claude\hooks\$f" -Force
 }
 Copy-Item "$root\skill\read-aloud" "$claude\skills" -Recurse -Force
+if ($bundled) {
+    # There may be no `python` on PATH, so the skill has to name ours. ReadAllText/WriteAllText keep it UTF-8 without a BOM.
+    $skill = "$claude\skills\read-aloud\SKILL.md"
+    $text = [IO.File]::ReadAllText($skill)
+    $fixed = $text.Replace('| python "', "| & `"$Python`" `"")
+    if ($fixed -eq $text) { Write-Host "The read-aloud skill no longer has the line this installer rewrites."; exit 1 }
+    [IO.File]::WriteAllText($skill, $fixed)
+}
 Write-Host "OK hook and read-aloud skill copied into $claude"
 
 & $python "$root\hook\register_hook.py" install "$claude\settings.json" $python "$claude\hooks\speak-reply.py"
