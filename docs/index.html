@@ -3,12 +3,24 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Claude Voice</title>
+<title>Claude Voice: hear Claude Code's replies</title>
 <meta name="description" content="Claude Voice reads Claude Code's replies out loud and shows them in a notch island or a floating pill. Click the session's name to open the session that spoke. macOS, Windows and Linux.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&display=swap">
 <link rel="stylesheet" href="style.css">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="touch-icon.png">
+<link rel="canonical" href="https://claude-voice.fueledbydonuts.ai/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://claude-voice.fueledbydonuts.ai/">
+<meta property="og:title" content="Claude Voice: hear Claude Code's replies">
+<meta property="og:description" content="Reads each reply out loud, shows which session is talking, and opens it when you click its name. Free, for macOS, Windows and Linux.">
+<meta property="og:image" content="https://claude-voice.fueledbydonuts.ai/share.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="The notch island showing acme-shop speaking, above the words: Hear Claude Code's replies.">
+<meta name="twitter:card" content="summary_large_image">
 </head>
 <body>
 
@@ -28,6 +40,7 @@
   </nav>
 </header>
 
+<main>
 <section class="hero">
   <div class="island big" role="img" aria-label="The notch island, open while a reply from acme-shop plays in the voice Kate">
     <span class="badge" style="--c:#cc5bd6">A</span>
@@ -39,10 +52,12 @@
   <div class="hero-text">
     <h1>Hear Claude Code's replies, and click back to the session that said them.</h1>
     <div class="hero-side">
-      <p>Claude Voice reads each reply out loud and shows it at the top of your screen: in the MacBook's notch, or in a floating pill on any Mac, Windows or Linux PC. With several sessions running, it names the one that's talking. Click the name and that session opens.</p>
+      <p>Claude Voice reads each reply out loud and shows it at the top of your screen: in the MacBook's notch, or in a floating pill on any Mac, Windows or Linux PC.</p>
       <div class="get">
         <a class="dl" id="dl-hero" href="https://github.com/fueled-by-donuts/claude-voice/releases/latest/download/Claude-Voice.dmg"><span>Download for <b>macOS</b></span></a>
-        <p class="small">Also for <a href="#install" data-go="win">Windows</a> and <a href="#install" data-go="linux">Linux</a>. Free and open source, MIT licence.</p>
+        <button class="dl send" id="send" hidden>Send to your computer</button>
+        <p class="small" id="phone-note" hidden>It runs on macOS, Windows and Linux. Free and open source, MIT licence.</p>
+        <p class="small" id="also">Also for <a href="#install" data-go="win">Windows</a> and <a href="#install" data-go="linux">Linux</a>. Free and open source, MIT licence.</p>
       </div>
     </div>
   </div>
@@ -51,11 +66,11 @@
 <section id="jump" class="band jump">
   <div class="jump-text">
     <h2>Click the name to open the session that spoke</h2>
-    <p>Several sessions can be running at once, and a voice alone doesn't say which one is talking. The island shows the session's name. Clicking it opens that session: its thread in T3 Code, or its session in the Claude desktop app.</p>
+    <p>With several sessions running, you see which one is talking. Click its name and you're there.</p>
     <dl class="where">
-      <dt>T3 Code</dt><dd>Opens the session's thread.</dd>
-      <dt>Claude desktop app</dt><dd>Opens the session. Mac and Windows.</dd>
-      <dt>Plain terminal</dt><dd>No window to open, so the name isn't clickable.</dd>
+      <dt>T3 Code</dt><dd>Mac and Windows. Untested on Linux.</dd>
+      <dt>Claude desktop app</dt><dd>Mac and Windows.</dd>
+      <dt>Terminal</dt><dd>Shows the name, but can't open the window.</dd>
     </dl>
   </div>
 
@@ -78,11 +93,12 @@
 <section id="designs" class="designs">
   <figure>
     <div class="plate mac">
-      <picture><source srcset="demo-still.png" media="(prefers-reduced-motion: reduce)"><img src="demo.gif" width="640" height="352" alt="The notch island: a reply from acme-shop opens it with voice bars; a click opens the controls; the voice menu lists the voices with Kate checked; right-clicking shows the Voice animation menu with Bars and Swirl; a read-aloud titled Bedtime story plays, marked Requested by acme-shop; a reply that arrives while muted shows a red muted icon and shakes."></picture>
+      <video id="demo" src="island.mp4" poster="island.jpg" width="912" height="502" muted loop playsinline controls preload="metadata" aria-label="Recording of the notch island: a reply from acme-shop plays with moving bars, the island folds to a small badge and opens again on a click; a read-aloud titled Bedtime story plays, marked Requested by acme-shop; a reply that arrives while muted shows a red muted icon."></video>
+      <button class="play" id="play" hidden>Pause</button>
     </div>
     <figcaption>
       <h2>Notch island</h2>
-      <p>On a MacBook the island grows out of the notch, like the Dynamic Island. While a reply plays it shows the session, the voice, and bars that move with the voice. When the reply ends it folds to a small badge for five minutes, then hides.</p>
+      <p>Grows out of the MacBook's notch while a reply plays, with Stop, Replay, Mute and the voice menu.</p>
     </figcaption>
   </figure>
   <figure>
@@ -97,7 +113,7 @@
     </div>
     <figcaption>
       <h2>Floating pill</h2>
-      <p>On Windows and Linux, which have no notch, a small rounded bar at the top centre of the screen does the same job. Click it to open the controls. On a Mac it's an option alongside the island.</p>
+      <p>The same controls in a small bar at the top of the screen. For Windows, Linux and any Mac.</p>
     </figcaption>
   </figure>
 </section>
@@ -105,88 +121,66 @@
 <section class="band more">
   <h2>What else it does</h2>
   <dl class="facts">
-    <dt>Reads only what's worth hearing</dt>
-    <dd>Code blocks, tables, links and paths are stripped before a reply is read. Replies are cut at 600 characters.</dd>
+    <dt>Skips the noise</dt>
+    <dd>No code blocks, tables or long links. Long replies stop after 600 characters.</dd>
     <dt>Reads anything you ask for</dt>
-    <dd>"Read me that doc", "tell me a bedtime story": the <code>read-aloud</code> skill reads it in full, marked "Requested by" the session that asked.</dd>
-    <dt>Mute spends nothing</dt>
-    <dd>While muted, nothing is fetched or played. The island still shows what tried to play, and shakes once.</dd>
-    <dt>Your voices</dt>
-    <dd>Pick a voice from the island's menu. The defaults are ElevenLabs' stock voices; your own list goes in <code>~/.claude/tts-voices.json</code>.</dd>
+    <dd>Say "read me that doc" or "tell me a bedtime story", and Claude reads it in full.</dd>
+    <dt>Free offline voice, or ElevenLabs</dt>
+    <dd>Your system's own voice works out of the box and stays on your computer. For more natural voices, <a href="https://github.com/fueled-by-donuts/claude-voice#elevenlabs-key">add an ElevenLabs key</a>; replies are then sent to ElevenLabs.</dd>
   </dl>
-</section>
-
-<section id="platforms" class="band">
-  <h2>Platforms</h2>
-  <div class="scroll">
-    <table class="stack">
-      <thead><tr><th></th><th>Mac</th><th>Windows 10/11</th><th>Linux</th></tr></thead>
-      <tbody>
-        <tr><th>Voice</th><td>ElevenLabs, or the macOS voice</td><td>ElevenLabs, or the Windows voice</td><td>ElevenLabs (through mpv, ffplay or mpg123), or espeak-ng</td></tr>
-        <tr><th>Display</th><td>Notch island, or a floating pill</td><td>Floating pill at the top centre</td><td>Floating pill at the top centre (X11, or XWayland)</td></tr>
-        <tr><th>Jump to the session</th><td>Yes</td><td>Yes</td><td>Yes, where an app registers the link type</td></tr>
-        <tr><th>Works with</th><td>T3 Code, Claude desktop app</td><td>T3 Code, Claude desktop app</td><td>T3 Code (untested)</td></tr>
-      </tbody>
-    </table>
-  </div>
-  <p class="small">Windows and Linux support is new. If something doesn't work, <a href="https://github.com/fueled-by-donuts/claude-voice/issues">report it on GitHub</a>.</p>
 </section>
 
 <section id="install" class="band install">
   <h2>Download and install</h2>
   <p>Once it's installed, your next Claude Code reply is read out loud.</p>
 
-  <div class="tabs" role="tablist">
-    <button role="tab" id="t-mac" aria-selected="true" data-os="mac">macOS</button>
-    <button role="tab" id="t-win" aria-selected="false" data-os="win">Windows</button>
-    <button role="tab" id="t-linux" aria-selected="false" data-os="linux">Linux</button>
+  <div class="tabs" role="tablist" aria-label="Your system">
+    <button role="tab" id="t-mac" aria-controls="p-mac" aria-selected="true" data-os="mac">macOS</button>
+    <button role="tab" id="t-win" aria-controls="p-win" aria-selected="false" data-os="win">Windows</button>
+    <button role="tab" id="t-linux" aria-controls="p-linux" aria-selected="false" data-os="linux">Linux</button>
   </div>
 
-  <div class="os" data-os="mac">
-    <p class="req">macOS 14 or later, Apple silicon or Intel. It also needs Apple's command line tools, and offers to install them if they're missing.</p>
+  <div class="os" id="p-mac" role="tabpanel" aria-labelledby="t-mac" data-os="mac">
     <a class="dl" href="https://github.com/fueled-by-donuts/claude-voice/releases/latest/download/Claude-Voice.dmg">Download for macOS</a>
     <ol class="steps">
-      <li>Open the disk image and drag Claude Voice onto Applications.</li>
-      <li>Open it from Applications. macOS blocks it the first time, because the app isn't notarized by Apple.</li>
-      <li>Go to System Settings → Privacy &amp; Security, scroll down and click Open Anyway.</li>
+      <li>Drag Claude Voice onto Applications and open it. Needs macOS 14 or later.</li>
+      <li>macOS blocks it the first time. In System Settings → Privacy &amp; Security, click Open Anyway.</li>
     </ol>
-    <p>Or paste this into Claude Code, which builds the app from source on your Mac, with nothing to unblock:</p>
+    <p>Or paste this into Claude Code:</p>
     <div class="code"><button class="copy">Copy</button><pre><code>Set up https://github.com/fueled-by-donuts/claude-voice for me: clone it to ~/claude-voice and run ./install.sh</code></pre></div>
-    <p class="small">The app copies its hook and the <code>read-aloud</code> skill into <code>~/.claude</code>, registers the Stop hook and starts at login. To remove it all, choose Uninstall in its menu bar icon.</p>
   </div>
 
-  <div class="os" data-os="win">
-    <p class="req">Windows 10 or 11. Python is included.</p>
+  <div class="os" id="p-win" role="tabpanel" aria-labelledby="t-win" data-os="win">
     <a class="dl" href="https://github.com/fueled-by-donuts/claude-voice/releases/latest/download/Claude-Voice-Setup.exe">Download for Windows</a>
     <ol class="steps">
-      <li>Run the installer. It installs for your user only and doesn't ask for an administrator.</li>
-      <li>If Windows shows "Windows protected your PC", click More info, then Run anyway. The installer isn't code-signed.</li>
+      <li>Run the installer. Needs Windows 10 or 11.</li>
+      <li>If Windows shows a warning, click More info, then Run anyway.</li>
     </ol>
-    <p>Or paste this into Claude Code, which installs from source and needs Python 3.8 or later:</p>
+    <p>Or paste this into Claude Code:</p>
     <div class="code"><button class="copy">Copy</button><pre><code>Set up https://github.com/fueled-by-donuts/claude-voice for me: clone it to ~/claude-voice and run windows\install.ps1</code></pre></div>
-    <p class="small">It copies the hook and the <code>read-aloud</code> skill into <code>~\.claude</code>, registers the Stop hook and starts the pill at login. To remove it all, uninstall Claude Voice in Settings → Apps.</p>
   </div>
 
-  <div class="os" data-os="linux">
-    <p class="req">Python 3.8+ with tkinter, mpv (or ffplay or mpg123), espeak-ng, and X11 or XWayland.</p>
+  <div class="os" id="p-linux" role="tabpanel" aria-labelledby="t-linux" data-os="linux">
     <a class="dl" href="https://github.com/fueled-by-donuts/claude-voice/archive/refs/heads/main.zip">Download for Linux</a>
     <ol class="steps">
-      <li>Install the packages. On Arch and Omarchy:
+      <li>Install the packages. Arch or Omarchy:
         <div class="code"><button class="copy">Copy</button><pre><code>sudo pacman -S --needed python tk mpv espeak-ng ffmpeg xorg-xwayland unzip</code></pre></div>
-        <p class="small">Debian or Ubuntu: <code>sudo apt install python3-tk mpv espeak-ng ffmpeg unzip</code>. Fedora: <code>sudo dnf install python3-tkinter mpv espeak-ng ffmpeg-free unzip</code>.</p>
+        Debian or Ubuntu:
+        <div class="code"><button class="copy">Copy</button><pre><code>sudo apt install python3-tk mpv espeak-ng ffmpeg unzip</code></pre></div>
       </li>
-      <li>Unzip it into your home folder and run the installer:
+      <li>Unzip and install:
         <div class="code"><button class="copy">Copy</button><pre><code>unzip -o ~/Downloads/claude-voice-main.zip -d ~
 bash ~/claude-voice-main/linux/install.sh</code></pre></div>
       </li>
     </ol>
-    <p>Or paste this into Claude Code, which clones it with git and runs the installer:</p>
+    <p>Or paste this into Claude Code:</p>
     <div class="code"><button class="copy">Copy</button><pre><code>Set up https://github.com/fueled-by-donuts/claude-voice for me: clone it to ~/claude-voice and run linux/install.sh</code></pre></div>
-    <p class="small">Pure Python, so it runs on x86-64 and arm64 with nothing to build. Remove it with <code>linux/uninstall.sh</code>.</p>
   </div>
 
-  <p class="small">Each version is also on the <a href="https://github.com/fueled-by-donuts/claude-voice/releases">Releases</a> page. ElevenLabs is optional; where to store the key on each system is in the <a href="https://github.com/fueled-by-donuts/claude-voice#readme">README</a>.</p>
+  <p class="small">Something not working? <a href="https://github.com/fueled-by-donuts/claude-voice/issues">Report it on GitHub</a>.</p>
 </section>
+
+</main>
 
 <footer class="band">
   <span>Claude Voice · MIT licence</span>
@@ -195,15 +189,23 @@ bash ~/claude-voice-main/linux/install.sh</code></pre></div>
 
 <script>
 {
-  for (const c of document.querySelectorAll('.stack td')) c.dataset.l = c.closest('table').rows[0].cells[c.cellIndex].textContent;
-
   const tabs = document.querySelectorAll('[role=tab]');
   const panes = document.querySelectorAll('.os');
   const show = os => {
-    tabs.forEach(t => t.setAttribute('aria-selected', t.dataset.os === os));
+    tabs.forEach(t => { const on = t.dataset.os === os; t.setAttribute('aria-selected', on); t.tabIndex = on ? 0 : -1; });
     panes.forEach(p => p.hidden = p.dataset.os !== os);
   };
-  tabs.forEach(t => t.addEventListener('click', () => show(t.dataset.os)));
+  tabs.forEach((t, i) => {
+    t.addEventListener('click', () => show(t.dataset.os));
+    t.addEventListener('keydown', e => {
+      const to = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
+      if (to === undefined) return;
+      e.preventDefault();
+      const next = tabs[(to + tabs.length) % tabs.length];
+      show(next.dataset.os);
+      next.focus();
+    });
+  });
   const ua = navigator.userAgent;
   const os = /Windows/.test(ua) ? 'win' : /Linux/.test(ua) && !/Android/.test(ua) ? 'linux' : 'mac';
   const names = { mac: 'macOS', win: 'Windows', linux: 'Linux' };
@@ -217,11 +219,40 @@ bash ~/claude-voice-main/linux/install.sh</code></pre></div>
     a.addEventListener('click', () => show(a.dataset.go));
   });
 
-  document.querySelectorAll('.copy').forEach(b => b.addEventListener('click', async () => {
-    await navigator.clipboard.writeText(b.nextElementSibling.textContent);
-    b.textContent = 'Copied';
-    setTimeout(() => b.textContent = 'Copy', 1500);
+  const copy = async (button, text) => {
+    const label = button.textContent;
+    try { await navigator.clipboard.writeText(text); button.textContent = 'Copied'; }
+    catch { button.textContent = 'Copy failed'; }
+    setTimeout(() => button.textContent = label, 1500);
+  };
+  document.querySelectorAll('.copy').forEach(b => b.addEventListener('click', () => {
+    if (b.textContent === 'Copy') copy(b, b.nextElementSibling.textContent);
   }));
+
+  // A phone can't install it, so offer to pass the page on. iPads report themselves as Macs.
+  if (/iPhone|iPad|Android/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) {
+    for (const id of ['send', 'phone-note']) document.getElementById(id).hidden = false;
+    for (const id of ['dl-hero', 'also']) document.getElementById(id).hidden = true;
+    const send = document.getElementById('send');
+    send.addEventListener('click', () => {
+      const url = location.origin + location.pathname;
+      if (navigator.share) navigator.share({ title: 'Claude Voice', url }).catch(() => {});
+      else if (send.textContent !== 'Copied') copy(send, url);
+    });
+  }
+
+  // The recording plays only while it's on screen, and never on its own under reduced motion.
+  const demo = document.getElementById('demo'), play = document.getElementById('play');
+  let wanted = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+  demo.controls = false;
+  play.hidden = false;
+  const sync = visible => {
+    play.textContent = wanted ? 'Pause' : 'Play';
+    if (wanted && visible) demo.play().catch(() => { wanted = false; play.textContent = 'Play'; });
+    else demo.pause();
+  };
+  play.addEventListener('click', () => { wanted = !wanted; sync(true); });
+  new IntersectionObserver(([e]) => sync(e.isIntersecting), { threshold: .2 }).observe(demo);
 }
 </script>
 </body>
