@@ -41,7 +41,7 @@
     <div class="hero-side">
       <p>Claude Voice reads each reply out loud and shows it at the top of your screen: in the MacBook's notch, or in a floating pill on any Mac, Windows or Linux PC. With several sessions running, it names the one that's talking. Click the name and that session opens.</p>
       <div class="get">
-        <a class="dl" id="dl-hero" href="https://github.com/fueled-by-donuts/claude-voice/archive/refs/heads/main.zip"><span>Download for <b>macOS</b></span></a>
+        <a class="dl" id="dl-hero" href="https://github.com/fueled-by-donuts/claude-voice/releases/latest/download/Claude-Voice.dmg"><span>Download for <b>macOS</b></span></a>
         <p class="small">Also for <a href="#install" data-go="win">Windows</a> and <a href="#install" data-go="linux">Linux</a>. Free and open source, MIT licence.</p>
       </div>
     </div>
@@ -136,7 +136,7 @@
 
 <section id="install" class="band install">
   <h2>Download and install</h2>
-  <p>The download is the source as a zip, the same for every system. Its installer sets everything up on your machine; on a Mac it builds the app there. Your next reply is read out loud.</p>
+  <p>Once it's installed, your next Claude Code reply is read out loud.</p>
 
   <div class="tabs" role="tablist">
     <button role="tab" id="t-mac" aria-selected="true" data-os="mac">macOS</button>
@@ -145,31 +145,28 @@
   </div>
 
   <div class="os" data-os="mac">
-    <p class="req">macOS 14 or later, Xcode command line tools (<code>xcode-select --install</code>).</p>
-    <a class="dl" href="https://github.com/fueled-by-donuts/claude-voice/archive/refs/heads/main.zip">Download for macOS</a>
+    <p class="req">macOS 14 or later, Apple silicon or Intel. It also needs Apple's command line tools, and offers to install them if they're missing.</p>
+    <a class="dl" href="https://github.com/fueled-by-donuts/claude-voice/releases/latest/download/Claude-Voice.dmg">Download for macOS</a>
     <ol class="steps">
-      <li>Open the zip and move the <code>claude-voice-main</code> folder into your home folder. The install links to it, so keep it there.</li>
-      <li>In Terminal, run:
-        <div class="code"><button class="copy">Copy</button><pre><code>zsh ~/claude-voice-main/install.sh</code></pre></div>
-      </li>
+      <li>Open the disk image and drag Claude Voice onto Applications.</li>
+      <li>Open it from Applications. macOS blocks it the first time, because the app isn't notarized by Apple.</li>
+      <li>Go to System Settings → Privacy &amp; Security, scroll down and click Open Anyway.</li>
     </ol>
-    <p>Or paste this into Claude Code, which clones it with git and runs the installer:</p>
+    <p>Or paste this into Claude Code, which builds the app from source on your Mac, with nothing to unblock:</p>
     <div class="code"><button class="copy">Copy</button><pre><code>Set up https://github.com/fueled-by-donuts/claude-voice for me: clone it to ~/claude-voice and run ./install.sh</code></pre></div>
-    <p class="small">It links the hook and the <code>read-aloud</code> skill into <code>~/.claude</code>, registers the Stop hook, builds <code>~/Applications/Claude Voice.app</code> and starts it at login. Remove it with <code>~/claude-voice-main/uninstall.sh</code>.</p>
+    <p class="small">The app copies its hook and the <code>read-aloud</code> skill into <code>~/.claude</code>, registers the Stop hook and starts at login. To remove it all, choose Uninstall in its menu bar icon.</p>
   </div>
 
   <div class="os" data-os="win">
-    <p class="req">Windows 10 or 11, Python 3.8+ (from python.org or <code>winget install Python.Python.3.12</code>).</p>
-    <a class="dl" href="https://github.com/fueled-by-donuts/claude-voice/archive/refs/heads/main.zip">Download for Windows</a>
+    <p class="req">Windows 10 or 11. Python is included.</p>
+    <a class="dl" href="https://github.com/fueled-by-donuts/claude-voice/releases/latest/download/Claude-Voice-Setup.exe">Download for Windows</a>
     <ol class="steps">
-      <li>In PowerShell, unzip it and run the installer:
-        <div class="code"><button class="copy">Copy</button><pre><code>Expand-Archive $HOME\Downloads\claude-voice-main.zip $HOME -Force
-powershell -ExecutionPolicy Bypass -File $HOME\claude-voice-main\windows\install.ps1</code></pre></div>
-      </li>
+      <li>Run the installer. It installs for your user only and doesn't ask for an administrator.</li>
+      <li>If Windows shows "Windows protected your PC", click More info, then Run anyway. The installer isn't code-signed.</li>
     </ol>
-    <p>Or paste this into Claude Code, which clones it with git and runs the installer:</p>
+    <p>Or paste this into Claude Code, which installs from source and needs Python 3.8 or later:</p>
     <div class="code"><button class="copy">Copy</button><pre><code>Set up https://github.com/fueled-by-donuts/claude-voice for me: clone it to ~/claude-voice and run windows\install.ps1</code></pre></div>
-    <p class="small">It copies the hook and the <code>read-aloud</code> skill into <code>~\.claude</code>, registers the Stop hook and starts the pill at login. Remove it with <code>windows\uninstall.ps1</code>.</p>
+    <p class="small">It copies the hook and the <code>read-aloud</code> skill into <code>~\.claude</code>, registers the Stop hook and starts the pill at login. To remove it all, uninstall Claude Voice in Settings → Apps.</p>
   </div>
 
   <div class="os" data-os="linux">
@@ -214,6 +211,7 @@ bash ~/claude-voice-main/linux/install.sh</code></pre></div>
   const names = { mac: 'macOS', win: 'Windows', linux: 'Linux' };
   show(os);
   document.querySelector('#dl-hero b').textContent = names[os];
+  document.querySelector('#dl-hero').href = document.querySelector(`.os[data-os=${os}] .dl`).href;
   const others = Object.keys(names).filter(k => k !== os);
   document.querySelectorAll('[data-go]').forEach((a, i) => {
     a.dataset.go = others[i];

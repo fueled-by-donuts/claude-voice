@@ -7,7 +7,7 @@ app=~/Applications/"Claude Voice.app"
 agent=~/Library/LaunchAgents/$bundle.plist
 
 mkdir -p "$app/Contents/MacOS"
-swiftc -O "$here/main.swift" -o "$app/Contents/MacOS/claude-voice"
+swiftc -O "$here/main.swift" "$here/setup.swift" -o "$app/Contents/MacOS/claude-voice"
 cat > "$app/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

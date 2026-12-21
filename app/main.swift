@@ -6,7 +6,7 @@
 //   tts-cache/last.json    the last reply, which Replay plays again (speak-reply.py --replay)
 //   tts-origin.json  written by the hook: {"link": "t3code://…", "project": "…", "speaking": bool,
 //                    "levels": [0..1], "levelHz": 30, "started": unix time}  (levels only for ElevenLabs audio)
-// Build and install: app/build.sh (or ./install.sh at the repo root)
+// Build and install: app/build.sh (or ./install.sh at the repo root). The .dmg: app/build-dmg.sh
 import AppKit
 import SwiftUI
 
@@ -23,6 +23,8 @@ struct Voice: Identifiable, Hashable, Decodable {
     let kind: String
     var label: String { "\(name) · \(kind)" }
 }
+
+Setup.runIfNeeded()  // first: it puts the voice list in place
 
 // Read once at launch; edit ~/.claude/tts-voices.json and restart the app to change it.
 let voices: [Voice] = {
@@ -844,6 +846,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hapticItem.submenu = hsub
         menu.addItem(hapticItem)
         menu.addItem(.separator())
+        if Setup.packaged { add("Uninstall Claude Voice…", #selector(uninstall), "") }
         menu.addItem(NSMenuItem(title: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
     }
 
@@ -855,6 +858,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return mi
     }
 
+    @objc func uninstall() { Setup.uninstall() }
     @objc func goTo() { store.goToOrigin() }
     @objc func flip() { store.setMuted(!store.muted); refreshIcon() }
     @objc func stop() { store.stop() }

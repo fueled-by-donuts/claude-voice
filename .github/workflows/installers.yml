@@ -1,0 +1,90 @@
+name: installers
+# Builds the .dmg and the setup .exe, then installs, runs and uninstalls each one.
+# release.yml calls this for a tag and attaches the two files to the release.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+jobs:
+  dmg:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: app/build-dmg.sh "${VERSION:-0.0.0}"
+        env:
+          VERSION: ${{ inputs.version }}
+      - name: Install from the disk image, run the hook, uninstall
+        run: |
+          set -euo pipefail
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" dist/Claude-Voice.dmg
+          if "$RUNNER_TEMP/dmg/Claude Voice.app/Contents/MacOS/claude-voice" --quiet; then
+            echo "it ran from the disk image"; exit 1
+          fi
+          test ! -e ~/.claude/hooks/speak-reply.py
+          ditto "$RUNNER_TEMP/dmg/Claude Voice.app" "/Applications/Claude Voice.app"
+          hdiutil detach "$RUNNER_TEMP/dmg"
+          open "/Applications/Claude Voice.app" --args --quiet
+          for i in {1..60}; do test -e ~/.claude/claude-voice-app-version && break; sleep 1; done
+          cat ~/.claude/settings.json
+          plutil -p ~/Library/LaunchAgents/com.fueledbydonuts.claude-voice.plist | grep -F "/Applications/Claude Voice.app/Contents/MacOS/claude-voice"
+          test -f ~/.claude/skills/read-aloud/SKILL.md
+          sleep 3
+          pgrep -x claude-voice
+          /usr/bin/python3 hook/ci_lifecycle.py
+          pkill -x claude-voice
+          "/Applications/Claude Voice.app/Contents/MacOS/claude-voice" --uninstall
+          test ! -e ~/.claude/hooks/speak-reply.py
+          test ! -e ~/Library/LaunchAgents/com.fueledbydonuts.claude-voice.plist
+          ! grep -q speak-reply ~/.claude/settings.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dmg
+          path: dist/Claude-Voice.dmg
+          if-no-files-found: error
+  exe:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+      - run: if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+      - run: |
+          $v = if ($env:VERSION) { $env:VERSION } else { "0.0.0" }
+          powershell -ExecutionPolicy Bypass -File windows\installer\build.ps1 -Version $v
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+        env:
+          VERSION: ${{ inputs.version }}
+      - name: Install, run the hook, install again over it, uninstall
+        run: |
+          $claude = "$env:USERPROFILE\.claude"; $app = "$env:LOCALAPPDATA\Programs\Claude Voice"
+          function Pill { @(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq "pythonw.exe" -and $_.CommandLine -like "*claude_voice_overlay.pyw*" }).Count }
+          foreach ($round in 1, 2) {
+            $p = Start-Process dist\Claude-Voice-Setup.exe "/VERYSILENT /SUPPRESSMSGBOXES /LOG=$env:RUNNER_TEMP\setup.log" -Wait -PassThru
+            if ($p.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\setup.log" -Tail 40; throw "setup exited $($p.ExitCode)" }
+            Start-Sleep 3
+            if ((Pill) -ne 1) { Get-Content "$env:RUNNER_TEMP\setup.log" -Tail 40; throw "expected 1 pill, found $(Pill)" }
+          }
+          $hook = (Get-Content "$claude\settings.json" -Raw | ConvertFrom-Json).hooks.Stop[0].hooks[0]
+          Write-Host "$($hook.command) $($hook.args)"
+          if ($hook.command -notlike "*Programs/Claude Voice/python/python.exe") { throw "the hook does not use the bundled Python" }
+          Select-String -SimpleMatch '| & "' "$claude\skills\read-aloud\SKILL.md"
+          python hook\ci_lifecycle.py
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Start-Process "$app\unins000.exe" "/VERYSILENT /SUPPRESSMSGBOXES" -Wait
+          Start-Sleep 5
+          if (Pill) { throw "the pill is still running" }
+          if (Test-Path "$claude\hooks\speak-reply.py") { throw "the hook is still there" }
+          if (Test-Path $app) { throw "$app is still there" }
+          if (Select-String -Quiet "speak-reply" "$claude\settings.json") { throw "the hook is still registered" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exe
+          path: dist/Claude-Voice-Setup.exe
+          if-no-files-found: error
