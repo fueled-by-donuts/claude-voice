@@ -14,6 +14,7 @@ on:
 jobs:
   dmg:
     runs-on: macos-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - run: app/build-dmg.sh "${VERSION:-0.0.0}"
@@ -49,6 +50,7 @@ jobs:
           if-no-files-found: error
   exe:
     runs-on: windows-latest
+    timeout-minutes: 10
     defaults:
       run:
         shell: powershell
@@ -66,7 +68,10 @@ jobs:
           $claude = "$env:USERPROFILE\.claude"; $app = "$env:LOCALAPPDATA\Programs\Claude Voice"
           function Pill { @(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq "pythonw.exe" -and $_.CommandLine -like "*claude_voice_overlay.pyw*" }).Count }
           foreach ($round in 1, 2) {
-            $p = Start-Process dist\Claude-Voice-Setup.exe "/VERYSILENT /SUPPRESSMSGBOXES /LOG=$env:RUNNER_TEMP\setup.log" -Wait -PassThru
+            # Not -Wait: that also waits for the pill, which setup starts and leaves running.
+            $p = Start-Process dist\Claude-Voice-Setup.exe "/VERYSILENT /SUPPRESSMSGBOXES /LOG=$env:RUNNER_TEMP\setup.log" -PassThru
+            $null = $p.Handle  # keeps ExitCode readable
+            if (-not $p.WaitForExit(120000)) { Get-Content "$env:RUNNER_TEMP\setup.log" -Tail 40; throw "setup hung" }
             if ($p.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\setup.log" -Tail 40; throw "setup exited $($p.ExitCode)" }
             Start-Sleep 3
             if ((Pill) -ne 1) { Get-Content "$env:RUNNER_TEMP\setup.log" -Tail 40; throw "expected 1 pill, found $(Pill)" }
@@ -77,8 +82,8 @@ jobs:
           Select-String -SimpleMatch '| & "' "$claude\skills\read-aloud\SKILL.md"
           python hook\ci_lifecycle.py
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          Start-Process "$app\unins000.exe" "/VERYSILENT /SUPPRESSMSGBOXES" -Wait
-          Start-Sleep 5
+          $null = Start-Process "$app\unins000.exe" "/VERYSILENT /SUPPRESSMSGBOXES"
+          foreach ($i in 1..60) { if (-not (Test-Path $app)) { break }; Start-Sleep 1 }
           if (Pill) { throw "the pill is still running" }
           if (Test-Path "$claude\hooks\speak-reply.py") { throw "the hook is still there" }
           if (Test-Path $app) { throw "$app is still there" }
