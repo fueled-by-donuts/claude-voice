@@ -54,7 +54,7 @@
     <p>Several sessions can be running at once, and a voice alone doesn't say which one is talking. The island shows the session's name. Clicking it opens that session: its thread in T3 Code, or its session in the Claude desktop app.</p>
     <dl class="where">
       <dt>T3 Code</dt><dd>Opens the session's thread.</dd>
-      <dt>Claude desktop app</dt><dd>Opens the session, through its <code>claude://code/continue</code> link. Mac and Windows.</dd>
+      <dt>Claude desktop app</dt><dd>Opens the session. Mac and Windows.</dd>
       <dt>Plain terminal</dt><dd>No window to open, so the name isn't clickable.</dd>
     </dl>
   </div>
@@ -83,7 +83,6 @@
     <figcaption>
       <h2>Notch island</h2>
       <p>On a MacBook the island grows out of the notch, like the Dynamic Island. While a reply plays it shows the session, the voice, and bars that move with the voice. When the reply ends it folds to a small badge for five minutes, then hides.</p>
-      <p class="small">Screen recording of the Mac app.</p>
     </figcaption>
   </figure>
   <figure>
@@ -99,7 +98,6 @@
     <figcaption>
       <h2>Floating pill</h2>
       <p>On Windows and Linux, which have no notch, a small rounded bar at the top centre of the screen does the same job. Click it to open the controls. On a Mac it's an option alongside the island.</p>
-      <p class="small">Illustration drawn from the pill's code.</p>
     </figcaption>
   </figure>
 </section>
@@ -127,11 +125,11 @@
         <tr><th>Voice</th><td>ElevenLabs, or the macOS voice</td><td>ElevenLabs, or the Windows voice</td><td>ElevenLabs (through mpv, ffplay or mpg123), or espeak-ng</td></tr>
         <tr><th>Display</th><td>Notch island, or a floating pill</td><td>Floating pill at the top centre</td><td>Floating pill at the top centre (X11, or XWayland)</td></tr>
         <tr><th>Jump to the session</th><td>Yes</td><td>Yes</td><td>Yes, where an app registers the link type</td></tr>
-        <tr><th>Works with</th><td>T3 Code, Claude desktop app</td><td>T3 Code, Claude desktop app</td><td>T3 Code (not yet checked on Linux)</td></tr>
+        <tr><th>Works with</th><td>T3 Code, Claude desktop app</td><td>T3 Code, Claude desktop app</td><td>T3 Code (untested)</td></tr>
       </tbody>
     </table>
   </div>
-  <p class="small">Windows has been tested by unit tests and on GitHub's Windows runners, not yet on a Windows machine. Linux has been tested in Ubuntu and Arch containers and by one user on Omarchy (Hyprland, arm64).</p>
+  <p class="small">Windows and Linux support is new. If something doesn't work, <a href="https://github.com/fueled-by-donuts/claude-voice/issues">report it on GitHub</a>.</p>
 </section>
 
 <section id="install" class="band install">
