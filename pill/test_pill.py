@@ -80,7 +80,7 @@ class Pill(unittest.TestCase):
     def test_it_opens_while_a_reply_plays_and_shows_the_session(self):
         self.frames()
         self.assertTrue(self.island.root.winfo_viewable())
-        self.assertEqual(self.island.size[0], self.island.S(440))
+        self.assertEqual(self.island.size[0], self.island.S(540))
         self.text_item("acme-shop")
 
     def test_a_click_on_the_session_name_opens_its_link(self):
@@ -107,6 +107,47 @@ class Pill(unittest.TestCase):
         self.island.seen_attempt = 0
         self.frames()
         self.text_item("Muted")
+
+    def volume_file(self):
+        try:
+            with open(os.path.join(CLAUDE, "tts-volume")) as f:
+                return f.read()
+        except OSError:
+            return None
+
+    def at(self, frac):
+        x0, x1, y0, y1 = self.island.track
+        return types.SimpleNamespace(x=x0 + (x1 - x0) * frac, y=(y0 + y1) / 2)
+
+    def test_dragging_the_slider_sets_the_volume_and_says_a_line_when_released(self):
+        self.addCleanup(lambda: os.path.exists(os.path.join(CLAUDE, "tts-volume")) and os.remove(os.path.join(CLAUDE, "tts-volume")))
+        hooks = []
+        old = pill.run_hook
+        pill.run_hook = lambda *flags: hooks.append(flags)
+        self.addCleanup(setattr, pill, "run_hook", old)
+        self.origin({"speaking": False, "project": "acme-shop", "link": LINK, "kind": "reply"})
+        self.island.user_open = True
+        self.frames()
+        self.island.click(self.at(1.0))
+        self.island.drag(self.at(0.0))
+        self.assertEqual(self.volume_file(), "5")
+        self.island.drag(self.at(0.5))
+        self.assertEqual(self.volume_file(), "52")
+        self.assertEqual(hooks, [], "no line while dragging")
+        self.island.release(self.at(0.5))
+        for _ in range(50):
+            if ("--preview",) in hooks:
+                break
+            time.sleep(0.02)
+        self.assertEqual(hooks, [("--stop",), ("--preview",)])
+
+    def test_the_wheel_over_the_slider_moves_it_in_steps_of_5(self):
+        self.addCleanup(lambda: os.path.exists(os.path.join(CLAUDE, "tts-volume")) and os.remove(os.path.join(CLAUDE, "tts-volume")))
+        self.frames()
+        self.island.wheel(self.at(0.5), -1)
+        self.assertEqual(self.volume_file(), "95")
+        self.island.wheel(types.SimpleNamespace(x=0, y=0), -1)  # elsewhere on the island: ignored
+        self.assertEqual(self.volume_file(), "95")
 
     def test_the_offline_voice_has_this_systems_name(self):
         label = pill.voice_label({"id": "say", "name": "Mac voice", "kind": "Offline"})

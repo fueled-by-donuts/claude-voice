@@ -10,6 +10,8 @@ API key:
   Linux:   env var ELEVENLABS_API_KEY, else the Secret Service (secret-tool store --label=ElevenLabs
            service elevenlabs), else the file ~/.claude/elevenlabs-key (chmod 600)
 Mute:   touch ~/.claude/tts-off     Unmute: rm ~/.claude/tts-off   (or the Claude Voice app)
+Volume: echo 60 > ~/.claude/tts-volume   (percent, 5 to 100; absent = 100). ElevenLabs audio follows a
+        change while it plays (on Linux with mpv); the offline voices take it at their next sentence.
 Stop the current reply and cancel queued ones: speak-reply.py --stop
 Print the spoken text without speaking: speak-reply.py --print < payload.json
 Play the last reply again: speak-reply.py --replay     Preview the chosen voice: speak-reply.py --preview
@@ -48,10 +50,20 @@ LOCK = os.path.join(HOME, "tts.lock")
 ORIGIN = os.path.join(HOME, "tts-origin.json")  # read by the Claude Voice menu bar app
 LAST_DIR = os.path.join(HOME, "tts-cache")       # last.json + last.mp3: the reply Replay plays again
 VOICE_FILE = os.path.join(HOME, "tts-voice")    # written by the Claude Voice menu bar app
+VOLUME_FILE = os.path.join(HOME, "tts-volume")  # percent, 5 to 100, written by the app's volume slider
 
 
 def muted():
     return os.path.exists(MUTE)
+
+
+def volume():
+    """Claude Voice's own volume in percent (5 to 100), on top of the system volume."""
+    try:
+        with open(VOLUME_FILE, encoding="utf-8") as f:
+            return max(5, min(100, int(round(float(f.read())))))
+    except (OSError, ValueError):
+        return 100
 
 
 def replace_file(tmp, dst):
@@ -379,10 +391,33 @@ STOPPED = os.path.join(HOME, "tts-stopped-at")  # time of the last Stop; anythin
 PLAYERS = os.path.join(HOME, "tts-players")     # one file per playing player process, named by its pid
 
 
-SAPI_SCRIPT = (  # reads UTF-8 text from stdin and speaks it with the system's default voice
+SAPI_SCRIPT = (  # reads UTF-8 text from stdin and speaks it with the system's default voice, at VOLUME percent
     "$r = New-Object IO.StreamReader([Console]::OpenStandardInput(), [Text.Encoding]::UTF8);"
     "Add-Type -AssemblyName System.Speech;"
-    "(New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak($r.ReadToEnd())")
+    "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.Volume = VOLUME;"
+    "$s.Speak($r.ReadToEnd())")
+
+# macOS player: AVAudioPlayer through JavaScript for Automation, both part of macOS. Unlike afplay
+# it can change volume while it plays, so it rereads the volume file ten times a second.
+MAC_PLAYER = """
+ObjC.import('AVFoundation');
+function volume(path) {
+  const s = $.NSString.stringWithContentsOfFileEncodingError(path, 4, null);
+  const n = s.isNil() ? NaN : parseFloat(s.js);
+  return isNaN(n) ? 1 : Math.max(5, Math.min(100, n)) / 100;
+}
+function run(argv) {
+  const p = $.AVAudioPlayer.alloc.initWithContentsOfURLError($.NSURL.fileURLWithPath(argv[0]), null);
+  if (p.isNil()) throw new Error('cannot open ' + argv[0]);
+  p.volume = volume(argv[1]);
+  if (!p.play) throw new Error('cannot play ' + argv[0]);
+  while (p.playing) {
+    $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.1));
+    const v = volume(argv[1]);
+    if (Math.abs(v - p.volume) > 0.001) p.volume = v;
+  }
+}
+"""
 
 
 LINUX_PLAYERS = [  # MP3 players, first found wins; each plays the file and exits, and dies on SIGTERM
@@ -396,6 +431,11 @@ LINUX_VOICES = [  # offline voices that read UTF-8 from stdin and speak it thems
     ("espeak-ng", ["-b", "1", "--stdin"]),  # Not spd-say: it hands the text to a daemon, which Stop can't kill.
     ("espeak", ["-b", "1", "--stdin"]),
 ]
+LINUX_VOLUME = {  # each player's own volume option, from a percent (mpg123 scales samples, 32768 = 100%)
+    "mpv": lambda v: [f"--volume={v}"],
+    "ffplay": lambda v: ["-volume", str(v)],
+    "mpg123": lambda v: ["-f", str(round(32768 * v / 100))],
+}
 
 
 def first_found(choices, *extra):
@@ -411,8 +451,40 @@ def player_cmd(audio_path):
     if WINDOWS:
         return [sys.executable, os.path.abspath(__file__), "--play-file", audio_path]
     if LINUX:
-        return first_found(LINUX_PLAYERS, audio_path)
-    return ["/usr/bin/afplay", audio_path]
+        cmd = first_found(LINUX_PLAYERS)
+        if not cmd:
+            return None
+        name = os.path.basename(cmd[0])
+        if name == "mpv":  # a control socket, so the slider changes the volume while it plays
+            cmd.append(f"--input-ipc-server={mpv_socket()}")
+        return cmd + LINUX_VOLUME[name](volume()) + [audio_path]
+    return ["/usr/bin/osascript", "-l", "JavaScript", "-e", MAC_PLAYER, audio_path, VOLUME_FILE]
+
+
+def mpv_socket():
+    return os.path.join(tempfile.gettempdir(), f"claude-voice-mpv-{os.getpid()}.sock")
+
+
+def set_mpv_volume(sock, percent):
+    import socket
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(0.5)
+        s.connect(sock)
+        s.sendall(json.dumps({"command": ["set_property", "volume", percent]}).encode() + b"\n")
+
+
+def follow_volume(process, apply):
+    """While the player runs, pass each change of the volume file on to it."""
+    last = volume()
+    while process.poll() is None:
+        time.sleep(0.1)
+        now = volume()
+        if now != last:
+            try:
+                apply(now)
+                last = now
+            except OSError:  # the player has not opened its socket yet, or just exited
+                pass
 
 
 def sapi_cmd(script=SAPI_SCRIPT):
@@ -422,10 +494,10 @@ def sapi_cmd(script=SAPI_SCRIPT):
 def say_cmd():
     """Command that speaks UTF-8 text from stdin with the offline voice, or None (Linux without espeak)."""
     if WINDOWS:
-        return sapi_cmd()
+        return sapi_cmd(SAPI_SCRIPT.replace("VOLUME", str(volume())))
     if LINUX:
-        return first_found(LINUX_VOICES)
-    return ["/usr/bin/say", "-f", "-"]
+        return first_found(LINUX_VOICES, "-a", str(volume()))  # espeak's amplitude: 100 is its default
+    return ["/usr/bin/say", "-f", "-"]  # has no volume option: run_player puts it in the text
 
 
 def play_file(path):
@@ -433,12 +505,28 @@ def play_file(path):
     process (--play-file), so Stop can end it by pid like afplay."""
     import ctypes
     mci = ctypes.windll.winmm.mciSendStringW
-    for command in (f'open "{path}" type mpegvideo alias claudevoice', "play claudevoice wait"):
-        code = mci(command, None, 0, 0)
+
+    def set_volume(percent):  # MCI's scale is 0 to 1000
+        mci(f"setaudio claudevoice volume to {percent * 10}", None, 0, 0)
+
+    code = mci(f'open "{path}" type mpegvideo alias claudevoice', None, 0, 0)
+    if code:
+        sys.exit(f"MCI error {code} on open")
+    try:
+        set_volume(volume())
+        code = mci("play claudevoice", None, 0, 0)
         if code:
-            mci("close claudevoice", None, 0, 0)
-            sys.exit(f"MCI error {code} on: {command}")
-    mci("close claudevoice", None, 0, 0)
+            sys.exit(f"MCI error {code} on play")
+        mode = ctypes.create_unicode_buffer(32)
+        last = volume()
+        while not mci("status claudevoice mode", mode, 32, 0) and mode.value == "playing":
+            time.sleep(0.1)
+            now = volume()
+            if now != last:
+                set_volume(now)
+                last = now
+    finally:
+        mci("close claudevoice", None, 0, 0)
 
 
 def stopped_since(started):
@@ -456,15 +544,23 @@ def run_player(cmd, text_input=None):
     if not cmd:
         return
     os.makedirs(PLAYERS, exist_ok=True)
+    if text_input is not None and cmd[0] == "/usr/bin/say":
+        text_input = f"[[volm {volume() / 100:.2f}]] {text_input}"  # say's own volume command
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE if text_input is not None else None,
                          creationflags=0x08000000 if WINDOWS else 0)  # CREATE_NO_WINDOW
     marker = os.path.join(PLAYERS, str(p.pid))
     open(marker, "w").close()
+    sock = next((a.split("=", 1)[1] for a in cmd if a.startswith("--input-ipc-server=")), None)
+    if sock:
+        import threading
+        threading.Thread(target=follow_volume, args=(p, lambda v: set_mpv_volume(sock, v)), daemon=True).start()
     try:
         p.communicate(text_input.encode() if text_input is not None else None)
     finally:
         if os.path.exists(marker):
             os.remove(marker)
+        if sock and os.path.exists(sock):
+            os.remove(sock)
 
 
 def stop():
