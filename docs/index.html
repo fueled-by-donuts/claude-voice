@@ -98,7 +98,7 @@
     </div>
     <figcaption>
       <h2>Notch island</h2>
-      <p>Grows out of the MacBook’s notch while a reply plays, with Stop, Replay, Mute and the voice menu.</p>
+      <p>Grows out of the MacBook’s notch while a reply plays, with Stop, Replay, volume and the voice menu.</p>
     </figcaption>
   </figure>
   <figure>
@@ -161,16 +161,16 @@
   </div>
 
   <div class="os" id="p-linux" role="tabpanel" aria-labelledby="t-linux" data-os="linux">
-    <a class="dl" href="https://github.com/fueled-by-donuts/claude-voice/archive/refs/heads/main.zip">Download for Linux</a>
+    <a class="dl" href="https://github.com/fueled-by-donuts/claude-voice/releases/latest/download/claude-voice-linux.tar.gz">Download for Linux</a>
     <ol class="steps">
       <li>Install the packages. Arch or Omarchy:
-        <div class="code"><button class="copy">Copy</button><pre><code>sudo pacman -S --needed python tk mpv espeak-ng ffmpeg xorg-xwayland unzip</code></pre></div>
+        <div class="code"><button class="copy">Copy</button><pre><code>sudo pacman -S --needed python tk mpv espeak-ng ffmpeg xorg-xwayland</code></pre></div>
         Debian or Ubuntu:
-        <div class="code"><button class="copy">Copy</button><pre><code>sudo apt install python3-tk mpv espeak-ng ffmpeg unzip</code></pre></div>
+        <div class="code"><button class="copy">Copy</button><pre><code>sudo apt install python3-tk mpv espeak-ng ffmpeg</code></pre></div>
       </li>
-      <li>Unzip and install:
-        <div class="code"><button class="copy">Copy</button><pre><code>unzip -o ~/Downloads/claude-voice-main.zip -d ~
-bash ~/claude-voice-main/linux/install.sh</code></pre></div>
+      <li>Extract and install:
+        <div class="code"><button class="copy">Copy</button><pre><code>tar -xzf ~/Downloads/claude-voice-linux.tar.gz -C ~
+bash ~/claude-voice/linux/install.sh</code></pre></div>
       </li>
     </ol>
     <p>Or paste this into Claude Code:</p>
