@@ -1,6 +1,6 @@
 name: installers
-# Builds the .dmg and the setup .exe, then installs, runs and uninstalls each one.
-# release.yml calls this for a tag and attaches the two files to the release.
+# Builds the .dmg, the setup .exe and the Linux tarball, then installs, runs and uninstalls each one.
+# release.yml calls this for a tag and attaches the three files to the release.
 on:
   push:
     branches: [main]
@@ -92,4 +92,32 @@ jobs:
         with:
           name: exe
           path: dist/Claude-Voice-Setup.exe
+          if-no-files-found: error
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the tarball (only what a Linux install uses)
+        run: |
+          mkdir -p dist
+          git archive --prefix=claude-voice/ -o dist/claude-voice-linux.tar.gz HEAD hook pill skill linux LICENSE README.md
+          tar -tzf dist/claude-voice-linux.tar.gz | grep -Fx claude-voice/linux/install.sh
+      - name: Install from the tarball, run the hook, uninstall
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends espeak-ng mpv ffmpeg
+          export HOME="$RUNNER_TEMP/home"; mkdir -p "$HOME"
+          tar -xzf dist/claude-voice-linux.tar.gz -C "$HOME"
+          bash "$HOME/claude-voice/linux/install.sh"
+          test -L "$HOME/.claude/hooks/speak-reply.py"
+          python3 "$HOME/claude-voice/hook/ci_lifecycle.py"
+          bash "$HOME/claude-voice/linux/uninstall.sh"
+          test ! -e "$HOME/.claude/hooks/speak-reply.py"
+          ! grep -q speak-reply "$HOME/.claude/settings.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/claude-voice-linux.tar.gz
           if-no-files-found: error

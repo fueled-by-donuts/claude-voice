@@ -25,6 +25,17 @@ REAL_DESKTOP_DIRS = hook.desktop_session_dirs
 LONG = "4"  # seconds a fake reply "plays"; Stop must end it long before this
 
 
+def silent_wav(path, seconds):
+    """A WAV of silence: real audio for the real players, and nothing to hear."""
+    import wave
+    with wave.open(path, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(22050)
+        w.writeframes(b"\0\0" * int(22050 * seconds))
+    return path
+
+
 def sleeper(seconds):
     """A stand-in player: reads stdin to the end (like `say -f -`), then 'plays' for a while."""
     return [sys.executable, "-c", f"import sys, time; sys.stdin.read() if not sys.stdin.isatty() else 0; time.sleep({seconds})"]
@@ -35,7 +46,7 @@ class Base(unittest.TestCase):
         self.dir = tempfile.mkdtemp()
         d = self.dir
         for name, path in dict(MUTE="tts-off", LOCK="tts.lock", ORIGIN="tts-origin.json",
-                               LAST_DIR="cache", VOICE_FILE="tts-voice", STOPPED="tts-stopped-at",
+                               LAST_DIR="cache", VOICE_FILE="tts-voice", VOLUME_FILE="tts-volume", STOPPED="tts-stopped-at",
                                PLAYERS="players", USER_VOICES="my-voices.json",
                                DEFAULT_VOICES="default-voices.json").items():
             setattr(hook, name, os.path.join(d, path))
@@ -57,6 +68,10 @@ class Base(unittest.TestCase):
             return real_run(cmd, text_input)
         recording_run.__wrapped__ = real_run
         hook.run_player = recording_run
+
+    def write_volume(self, text):
+        with open(hook.VOLUME_FILE, "w") as f:
+            f.write(text)
 
     def start(self, fn, *args):
         t = threading.Thread(target=fn, args=args, daemon=True)
@@ -483,6 +498,74 @@ class Portable(Base):
         self.assertEqual(w.wait(5), 0)
 
 
+class Volume(Base):
+    def test_no_volume_file_is_full_volume(self):
+        self.assertEqual(hook.volume(), 100)
+
+    def test_the_volume_is_a_percent_kept_between_5_and_100(self):
+        for text, want in [("60", 60), ("72.6\n", 73), ("0", 5), ("250", 100), ("loud", 100)]:
+            self.write_volume(text)
+            self.assertEqual(hook.volume(), want, text)
+
+    def test_a_change_while_playing_reaches_the_player(self):
+        import subprocess
+        self.write_volume("80")
+        applied = []
+        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.8)"])
+        t = self.start(hook.follow_volume, p, applied.append)
+        time.sleep(0.3)
+        self.write_volume("30")
+        t.join(3)
+        self.assertEqual(applied, [30])
+
+    def test_a_player_not_ready_yet_gets_the_change_on_the_next_try(self):
+        import subprocess
+        self.write_volume("80")
+        tries = []
+
+        def apply(v):
+            tries.append(v)
+            if len(tries) == 1:
+                raise OSError("socket not open yet")
+        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.8)"])
+        t = self.start(hook.follow_volume, p, apply)
+        time.sleep(0.2)
+        self.write_volume("40")
+        t.join(3)
+        self.assertEqual(tries[:2], [40, 40])
+
+
+@unittest.skipUnless(sys.platform == "darwin", "macOS only")
+class OnMac(Base):
+    def test_audio_plays_through_the_player_that_follows_the_volume_file(self):
+        cmd = REAL_PLAYER("/t/a.mp3")
+        self.assertEqual(cmd[:4], ["/usr/bin/osascript", "-l", "JavaScript", "-e"])
+        self.assertEqual(cmd[-2:], ["/t/a.mp3", hook.VOLUME_FILE])
+
+    def test_the_player_plays_to_the_end_and_exits(self):
+        import subprocess
+        self.write_volume("5")
+        wav = silent_wav(os.path.join(self.dir, "quiet.wav"), 0.4)
+        started = time.time()
+        done = subprocess.run(REAL_PLAYER(wav), capture_output=True, text=True, timeout=20)
+        if "cannot play" in done.stderr:
+            self.skipTest("no audio output on this machine")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertGreater(time.time() - started, 0.35)
+
+    def test_the_mac_voice_speaks_at_the_volume(self):
+        import wave
+        from array import array
+        peaks = {}
+        for percent in ("10", "100"):
+            self.write_volume(percent)
+            out = os.path.join(self.dir, f"say-{percent}.wav")
+            hook.run_player.__wrapped__(["/usr/bin/say", "-o", out, "--data-format=LEI16@22050", "-f", "-"], "hello there")
+            with wave.open(out) as w:
+                peaks[percent] = max(abs(x) for x in array("h", w.readframes(w.getnframes())))
+        self.assertLess(peaks["10"], peaks["100"] / 4)
+
+
 @unittest.skipUnless(hook.WINDOWS, "Windows only")
 class OnWindows(Base):
     """Checked on a Windows machine or the Windows CI job, never on macOS."""
@@ -504,11 +587,24 @@ class OnWindows(Base):
 
     def test_the_windows_voice_reads_utf8_from_stdin(self):
         import subprocess
-        quiet = hook.SAPI_SCRIPT.replace("(New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak(",
-            "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.SetOutputToNull(); $s.Speak(")
+        quiet = hook.SAPI_SCRIPT.replace("$s.Speak(", "$s.SetOutputToNull(); $s.Speak(").replace("VOLUME", "50")
         done = subprocess.run(hook.sapi_cmd(quiet), input="Привет, мир. Bonjour, où êtes-vous?".encode("utf-8"),
                               capture_output=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr.decode(errors="replace"))
+
+    def test_the_windows_voice_gets_the_volume(self):
+        self.write_volume("35")
+        self.assertIn("$s.Volume = 35;", REAL_SAY()[-1])
+
+    def test_an_audio_file_plays_to_the_end_and_exits(self):
+        import subprocess
+        self.write_volume("5")
+        wav = silent_wav(os.path.join(self.dir, "quiet.wav"), 0.4)
+        done = subprocess.run([sys.executable, hook.__file__, "--play-file", wav], capture_output=True,
+                              text=True, timeout=20, env={**os.environ, "USERPROFILE": self.dir})
+        if "on open" in done.stderr:
+            self.skipTest("no audio device on this machine: " + done.stderr.strip())
+        self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_a_player_started_with_the_detached_flags_still_gets_its_stdin(self):
         w = hook.spawn_detached([sys.executable, "-c", "import sys; sys.exit(0 if sys.stdin.read() == 'hi' else 1)"])
@@ -545,13 +641,22 @@ class OnLinux(Base):
     def test_mpv_is_preferred_and_plays_without_video_or_terminal(self):
         self.fake("mpg123")
         mpv = self.fake("mpv")
+        self.write_volume("40")
         self.assertEqual(hook.player_cmd("/t/a.mp3"), [mpv, "--no-video", "--no-terminal", "--really-quiet",
-                                                       "--keep-open=no", "--idle=no", "--loop-file=no", "/t/a.mp3"])
+                                                       "--keep-open=no", "--idle=no", "--loop-file=no",
+                                                       f"--input-ipc-server={hook.mpv_socket()}", "--volume=40",
+                                                       "/t/a.mp3"])
 
     def test_without_mpv_ffplay_plays_and_exits_at_the_end(self):
         self.fake("mpg123")
         ffplay = self.fake("ffplay")
-        self.assertEqual(hook.player_cmd("/t/a.mp3"), [ffplay, "-nodisp", "-autoexit", "-loglevel", "quiet", "/t/a.mp3"])
+        self.assertEqual(hook.player_cmd("/t/a.mp3"), [ffplay, "-nodisp", "-autoexit", "-loglevel", "quiet",
+                                                       "-volume", "100", "/t/a.mp3"])
+
+    def test_mpg123_scales_its_samples_by_the_volume(self):
+        mpg123 = self.fake("mpg123")
+        self.write_volume("50")
+        self.assertEqual(hook.player_cmd("/t/a.mp3"), [mpg123, "-q", "-f", "16384", "/t/a.mp3"])
 
     def test_no_player_means_no_elevenlabs_request(self):
         import urllib.request
@@ -569,7 +674,8 @@ class OnLinux(Base):
     def test_espeak_ng_reads_utf8_from_stdin(self):
         espeak = self.fake("espeak-ng")
         self.fake("espeak")
-        self.assertEqual(hook.say_cmd(), [espeak, "-b", "1", "--stdin"])
+        self.write_volume("70")
+        self.assertEqual(hook.say_cmd(), [espeak, "-b", "1", "--stdin", "-a", "70"])
 
     def test_no_voice_installed_plays_nothing_and_still_finishes(self):
         hook.elevenlabs_audio = lambda text: None
@@ -622,10 +728,11 @@ class LinuxLevels(Base):
         self.assertGreater(max(levels), 0.5)
         self.assertFalse(os.path.exists(mp3 + ".wav"))
 
-    def tone(self):
+    def tone(self, seconds=1):
         import subprocess
         mp3 = os.path.join(self.dir, "tone.mp3")
-        subprocess.run(["ffmpeg", "-v", "quiet", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", mp3], check=True)
+        subprocess.run(["ffmpeg", "-v", "quiet", "-y", "-f", "lavfi", "-i", f"sine=frequency=440:duration={seconds}", mp3],
+                       check=True)
         return mp3
 
     def play_to_the_end(self, name, extra_args=(), env=None):
@@ -645,6 +752,29 @@ class LinuxLevels(Base):
         os.makedirs(conf)
         open(os.path.join(conf, "mpv.conf"), "w").write("keep-open=yes\nidle=yes\n")
         self.play_to_the_end("mpv", ["--ao=null"], {"MPV_HOME": conf})
+
+    @unittest.skipUnless(hook.shutil.which("mpv"), "needs mpv")
+    def test_mpv_changes_volume_while_it_plays(self):
+        import socket
+        self.write_volume("80")
+        cmd = REAL_PLAYER(self.tone(seconds=4))
+        cmd.insert(1, "--ao=null")
+        sock = next(a.split("=", 1)[1] for a in cmd if a.startswith("--input-ipc-server="))
+        t = self.start(hook.run_player.__wrapped__, cmd)
+
+        def volume_now():
+            with socket.socket(socket.AF_UNIX) as s:
+                s.settimeout(1)
+                s.connect(sock)
+                s.sendall(b'{"command": ["get_property", "volume"], "request_id": 1}\n')
+                return json.loads(next(l for l in s.recv(4096).splitlines() if b"request_id" in l))["data"]
+        self.assertTrue(self.wait_until(lambda: os.path.exists(sock)), "mpv opened no control socket")
+        self.assertEqual(volume_now(), 80)
+        self.write_volume("25")
+        self.assertTrue(self.wait_until(lambda: volume_now() == 25), "the change did not reach mpv")
+        hook.stop()
+        t.join(5)
+        self.assertFalse(os.path.exists(sock))
 
     @unittest.skipUnless(hook.shutil.which("ffplay"), "needs ffplay")
     def test_ffplay_exits_at_the_end(self):
