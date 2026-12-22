@@ -2,6 +2,7 @@
 // Talks to the hook only through files in ~/.claude:
 //   tts-off          exists = muted
 //   tts-voice        ElevenLabs voice id, or "say" for the macOS voice
+//   tts-volume       Claude Voice's own volume in percent, 5 to 100 (absent = 100); the hook follows it live
 //   tts-voices.json        your voice list, shared with the hook; if absent, hooks/tts-voices.json (the default)
 //   tts-cache/last.json    the last reply, which Replay plays again (speak-reply.py --replay)
 //   tts-origin.json  written by the hook: {"link": "t3code://…", "project": "…", "speaking": bool,
@@ -10,9 +11,10 @@
 import AppKit
 import SwiftUI
 
-let home = NSString(string: "~/.claude").expandingTildeInPath
+let home = ProcessInfo.processInfo.environment["CLAUDE_DIR"] ?? NSString(string: "~/.claude").expandingTildeInPath
 let muteFile = home + "/tts-off"
 let voiceFile = home + "/tts-voice"
+let volumeFile = home + "/tts-volume"
 let originFile = home + "/tts-origin.json"
 
 let lastFile = home + "/tts-cache/last.json"
@@ -46,6 +48,10 @@ final class Store: ObservableObject {
     @Published var title: String?
     @Published var part = 0
     @Published var parts = 0
+    /// Percent, 5 to 100.
+    @Published var volume = 100.0
+    /// The island's volume popover is showing: the island stays open under it.
+    @Published var volumeOpen = false
     var isRequest: Bool { kind == "request" }
     /// When the hook last skipped something because replies are muted (unix time, 0 = never).
     var mutedAttempt = 0.0
@@ -74,6 +80,10 @@ final class Store: ObservableObject {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let vid = (v?.isEmpty == false ? v! : voices[0].id)
         if vid != voiceID { voiceID = vid }
+        let vol = (try? String(contentsOfFile: volumeFile, encoding: .utf8))
+            .flatMap { Double($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            .map { min(100, max(5, $0.rounded())) } ?? 100
+        if vol != volume { volume = vol }
         let info = (try? Data(contentsOf: URL(fileURLWithPath: originFile)))
             .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         let p = info?["project"] as? String
@@ -112,6 +122,23 @@ final class Store: ObservableObject {
         reload()
         // Let the new voice say a line, unless a reply is playing (it would talk over it).
         if !speaking && !muted { preview() }
+    }
+
+    /// Saved as it moves; the reply that is playing follows it within a tenth of a second.
+    func setVolume(_ v: Double) {
+        let vol = min(100, max(5, v.rounded()))
+        if vol != volume { volume = vol }
+        try? String(Int(vol)).write(toFile: volumeFile, atomically: true, encoding: .utf8)
+    }
+
+    /// The slider was let go: with nothing playing, say a line at the new level.
+    func volumeSettled() {
+        if !speaking && !muted { preview() }
+    }
+
+    var volumeSymbol: String {
+        muted ? "speaker.slash.fill"
+            : volume < 34 ? "speaker.wave.1.fill" : volume < 67 ? "speaker.wave.2.fill" : "speaker.wave.3.fill"
     }
 
     var hookProcess: Process?
@@ -341,6 +368,7 @@ struct ControlsRow: View {
     @ObservedObject var store: Store
     var barsAfterTitle = false  // the island shows its voice animation between the title and the buttons
     @State private var hoverTitle = false
+    @State private var showVolume = false  // each copy (pill, island) has its own popover
 
     var heading: String {
         store.isRequest ? (store.title ?? "Read aloud") : (store.project ?? "No reply yet")
@@ -408,10 +436,46 @@ struct ControlsRow: View {
                     .transition(.scale.combined(with: .opacity))
             }
 
-            IconButton(symbol: store.muted ? "speaker.slash.fill" : "speaker.wave.2.fill",
-                       help: store.muted ? "Unmute" : "Mute",
-                       tint: store.muted ? .red : .primary) { store.setMuted(!store.muted) }
+            IconButton(symbol: store.volumeSymbol, help: "Volume",
+                       tint: store.muted ? .red : .primary) { showVolume.toggle() }
+                .popover(isPresented: $showVolume, arrowEdge: .bottom) { VolumePopover(store: store) }
+                .onChange(of: showVolume) { _, open in if barsAfterTitle { store.volumeOpen = open } }
         }
+    }
+}
+
+/// Volume slider and mute, under the speaker button.
+struct VolumePopover: View {
+    @ObservedObject var store: Store
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "speaker.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                Slider(value: Binding(get: { store.volume }, set: store.setVolume), in: 5...100) { editing in
+                    if !editing { store.volumeSettled() }
+                }
+                .controlSize(.small)
+                .frame(width: 150)
+                Image(systemName: "speaker.wave.3.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                Text("\(Int(store.volume))%")
+                    .font(.system(size: 11).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(width: 34, alignment: .trailing)
+            }
+            .opacity(store.muted ? 0.45 : 1)
+            Divider()
+            Toggle("Mute replies", isOn: Binding(get: { store.muted }, set: store.setMuted))
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .font(.system(size: 12))
+        }
+        .padding(12)
+        .frame(width: 254)
     }
 }
 
@@ -759,7 +823,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !store.speaking && wasSpeaking {
             readyUntil = Date().addingTimeInterval(readyFor)
             let pointerOn = notchPanel.frame.contains(NSEvent.mouseLocation) && Date().timeIntervalSince(lastInside) < 0.4
-            if !pointerOn && !menuOpen { setOpen(false, haptic: false) }
+            if !pointerOn && !menuOpen && !store.volumeOpen { setOpen(false, haptic: false) }
         }
         wasSpeaking = store.speaking
         let ready = !store.speaking && Date() < readyUntil
@@ -780,7 +844,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if hover { playHaptic() }
         }
         // Open: folds back once nothing plays and the pointer has left (and no menu is showing).
-        if notch.expanded && !peek && !menuOpen && Date().timeIntervalSince(lastInside) > 0.4 {
+        if notch.expanded && !peek && !menuOpen && !store.volumeOpen && Date().timeIntervalSince(lastInside) > 0.4 {
             setOpen(false, haptic: false)
         }
         // The window takes clicks only with the pointer on the island itself; everywhere else,
@@ -803,7 +867,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func refreshIcon() {
-        let symbol = store.muted ? "speaker.slash.fill" : "speaker.wave.2.fill"
+        let symbol = store.volumeSymbol
         let image = NSImage(systemSymbolName: symbol, accessibilityDescription: store.muted ? "Replies muted" : "Replies spoken")
         image?.isTemplate = true
         item.button?.image = image
@@ -818,6 +882,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add(store.muted ? "Unmute Claude replies" : "Mute Claude replies", #selector(flip), "m")
         add("Stop current reply", #selector(stop), "s").isEnabled = store.speaking
         add("Replay last reply", #selector(replay), "r").isEnabled = store.hasLast && !store.muted
+
+        let volumeItem = NSMenuItem()
+        volumeItem.view = volumeRow()
+        menu.addItem(volumeItem)
 
         let voiceItem = NSMenuItem(title: "Voice", action: nil, keyEquivalent: "")
         let sub = NSMenu()
@@ -848,6 +916,28 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         if Setup.packaged { add("Uninstall Claude Voice…", #selector(uninstall), "") }
         menu.addItem(NSMenuItem(title: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+    }
+
+    /// A slider row in the menu, like the system's Sound menu.
+    func volumeRow() -> NSView {
+        let row = NSView(frame: NSRect(x: 0, y: 0, width: 240, height: 30))
+        let low = NSImageView(image: NSImage(systemSymbolName: "speaker.fill", accessibilityDescription: nil)!)
+        let high = NSImageView(image: NSImage(systemSymbolName: "speaker.wave.3.fill", accessibilityDescription: "Volume")!)
+        for v in [low, high] { v.contentTintColor = .secondaryLabelColor }
+        low.frame = NSRect(x: 14, y: 8, width: 14, height: 14)
+        high.frame = NSRect(x: 210, y: 8, width: 18, height: 14)
+        let slider = NSSlider(value: store.volume, minValue: 5, maxValue: 100, target: self, action: #selector(slideVolume(_:)))
+        slider.frame = NSRect(x: 32, y: 5, width: 174, height: 20)
+        slider.isContinuous = true
+        slider.controlSize = .small
+        [low, slider, high].forEach(row.addSubview)
+        return row
+    }
+
+    @objc func slideVolume(_ sender: NSSlider) {
+        store.setVolume(sender.doubleValue)
+        refreshIcon()
+        if NSApp.currentEvent?.type == .leftMouseUp { store.volumeSettled() }
     }
 
     @discardableResult
