@@ -36,6 +36,20 @@ let voices: [Voice] = {
     return list.isEmpty ? [Voice(id: "say", name: "Mac voice", kind: "Offline")] : list
 }()
 
+/// Identity of a file's current content. The hook and the app replace files whole, so any change shows here.
+struct FileStamp: Equatable {
+    var inode: UInt64 = 0, size: Int64 = -1, seconds = 0, nanoseconds = 0
+
+    init(_ path: String) {
+        var s = stat()
+        guard stat(path, &s) == 0 else { return }  // absent: the defaults
+        inode = s.st_ino
+        size = s.st_size
+        seconds = s.st_mtimespec.tv_sec
+        nanoseconds = s.st_mtimespec.tv_nsec
+    }
+}
+
 final class Store: ObservableObject {
     @Published var muted = false
     @Published var voiceID = voices[0].id
@@ -73,17 +87,41 @@ final class Store: ObservableObject {
 
     var voice: Voice { voices.first { $0.id == voiceID } ?? voices[0] }
 
+    private var stamps: [String: FileStamp] = [:]
+    private var originSpeaking = false
+
+    /// True when the file is not the one read last time (always true the first time).
+    private func changed(_ path: String) -> Bool {
+        let now = FileStamp(path)
+        if stamps[path] == now { return false }
+        stamps[path] = now
+        return true
+    }
+
+    /// Cheap when nothing changed: five stat calls. The origin file holds up to 160 s of levels.
     func reload() {
         let m = FileManager.default.fileExists(atPath: muteFile)
         if m != muted { muted = m }
-        let v = (try? String(contentsOfFile: voiceFile, encoding: .utf8))?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let vid = (v?.isEmpty == false ? v! : voices[0].id)
-        if vid != voiceID { voiceID = vid }
-        let vol = (try? String(contentsOfFile: volumeFile, encoding: .utf8))
-            .flatMap { Double($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
-            .map { min(100, max(5, $0.rounded())) } ?? 100
-        if vol != volume { volume = vol }
+        if changed(voiceFile) {
+            let v = (try? String(contentsOfFile: voiceFile, encoding: .utf8))?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let vid = (v?.isEmpty == false ? v! : voices[0].id)
+            if vid != voiceID { voiceID = vid }
+        }
+        if changed(volumeFile) {
+            let vol = (try? String(contentsOfFile: volumeFile, encoding: .utf8))
+                .flatMap { Double($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+                .map { min(100, max(5, $0.rounded())) } ?? 100
+            if vol != volume { volume = vol }
+        }
+        if changed(originFile) { readOrigin() }
+        let h = FileManager.default.fileExists(atPath: lastFile)
+        if h != hasLast { hasLast = h }
+        let s = originSpeaking && !muted
+        if s != speaking { speaking = s }
+    }
+
+    private func readOrigin() {
         let info = (try? Data(contentsOf: URL(fileURLWithPath: originFile)))
             .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         let p = info?["project"] as? String
@@ -101,10 +139,7 @@ final class Store: ObservableObject {
         let pa = info?["part"] as? Int ?? 0, ps = info?["parts"] as? Int ?? 0
         if pa != part { part = pa }
         if ps != parts { parts = ps }
-        let h = FileManager.default.fileExists(atPath: lastFile)
-        if h != hasLast { hasLast = h }
-        let s = (info?["speaking"] as? Bool ?? false) && !muted
-        if s != speaking { speaking = s }
+        originSpeaking = info?["speaking"] as? Bool ?? false
     }
 
     func setMuted(_ on: Bool) {
@@ -127,7 +162,8 @@ final class Store: ObservableObject {
     /// Saved as it moves; the reply that is playing follows it within a tenth of a second.
     func setVolume(_ v: Double) {
         let vol = min(100, max(5, v.rounded()))
-        if vol != volume { volume = vol }
+        if vol == volume { return }  // a drag reports many positions per percent
+        volume = vol
         try? String(Int(vol)).write(toFile: volumeFile, atomically: true, encoding: .utf8)
     }
 
@@ -159,17 +195,18 @@ final class Store: ObservableObject {
     func preview() { runHook("--preview") }
     func replay() { runHook("--replay") }
 
-    /// Stops the playing reply and cancels any already queued (speak-reply.py --stop).
-    /// Hook commands run here, one at a time and in order, never on the main thread: starting
-    /// Python takes ~80 ms, and waiting for it there froze the UI on every click.
-    private let hookQueue = DispatchQueue(label: "claude-voice.hook")
+    /// Hook commands run here, one at a time and in order, never on the main thread.
+    private let hookQueue = DispatchQueue(label: "claude-voice.hook", qos: .userInitiated)
 
+    /// Stops the playing reply and cancels any already queued: what speak-reply.py --stop does
+    /// (keep the two in step), without the wait for Python to start.
     private func runStop() {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        p.arguments = [home + "/hooks/speak-reply.py", "--stop"]
-        try? p.run()
-        p.waitUntilExit()  // so a replay or preview queued right after isn't cancelled too
+        try? "\(Date().timeIntervalSince1970)".write(toFile: home + "/tts-stopped-at", atomically: true, encoding: .utf8)
+        let players = home + "/tts-players"
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: players)) ?? [] {
+            if let pid = pid_t(name), pid > 0 { kill(pid, SIGTERM) }
+            try? FileManager.default.removeItem(atPath: players + "/" + name)
+        }
     }
 
     func stop() { hookQueue.async { [self] in runStop() } }
@@ -207,33 +244,93 @@ let voiceFPS = 30.0
 
 struct Bars: View {
     @ObservedObject var store: Store
+    var scale: CGFloat = 1
     @Environment(\.animateVoice) private var visible
-    // Middle bars swing most; each bar trails the one before it by a frame, so the row ripples.
-    private static let weights = [0.55, 0.8, 1.0, 0.8, 0.55]
+    @Environment(\.colorScheme) private var scheme
+    static let size = CGSize(width: 27, height: 22)
 
     var body: some View {
-        let active = store.speaking && visible
-        // One Canvas draws all five bars: a single layer to update per frame instead of five views.
-        TimelineView(.animation(minimumInterval: 1 / voiceFPS, paused: !active)) { tl in
-            Canvas { ctx, size in
-                let w = 3.0, gap = 3.0
-                for i in 0..<Self.weights.count {
-                    let h = height(i, tl.date, active)
-                    let r = CGRect(x: Double(i) * (w + gap), y: (size.height - h) / 2, width: w, height: h)
-                    ctx.fill(Capsule().path(in: r), with: .foreground)
-                }
+        if store.speaking && visible {
+            MovingBars(store: store, scale: scale, dark: scheme == .dark)
+                .frame(width: Self.size.width, height: Self.size.height)
+        } else {
+            HStack(spacing: 3) {
+                ForEach(0..<5, id: \.self) { _ in Capsule().fill(.foreground).frame(width: 3, height: 4) }
             }
-            .frame(width: 27, height: 22)
+            .frame(width: Self.size.width, height: Self.size.height)
+            .scaleEffect(scale)
         }
     }
+}
 
-    private func height(_ i: Int, _ date: Date, _ active: Bool) -> CGFloat {
-        guard active else { return 4 }
-        let lag = Double(abs(i - 2))
-        let level = store.level(at: date, lagFrames: lag)
-            // macOS voice: no levels to read, so a calm idle motion.
-            ?? (0.35 + 0.25 * sin(date.timeIntervalSinceReferenceDate * 4 + Double(i) * 0.9))
-        return 4 + 18 * CGFloat(level * Self.weights[i])
+/// The bars while something plays: five layers moved by a timer. A SwiftUI TimelineView redrew
+/// and laid out the whole island 30 times a second, at 13 times the CPU.
+private struct MovingBars: NSViewRepresentable {
+    let store: Store
+    let scale: CGFloat
+    let dark: Bool
+
+    func makeNSView(context: Context) -> View { View(store: store) }
+    func updateNSView(_ view: View, context: Context) {
+        view.scale = scale
+        view.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        view.tint()
+    }
+
+    final class View: NSView {
+        // Middle bars swing most; each bar trails the one before it by a frame, so the row ripples.
+        private static let weights = [0.55, 0.8, 1.0, 0.8, 0.55]
+        private let store: Store
+        private let bars = weights.map { _ in CALayer() }
+        private var timer: Timer?
+        var scale: CGFloat = 1
+
+        init(store: Store) {
+            self.store = store
+            super.init(frame: .zero)
+            wantsLayer = true
+            for bar in bars {
+                bar.cornerRadius = 1.5
+                layer?.addSublayer(bar)
+            }
+        }
+        required init?(coder: NSCoder) { fatalError("not used") }
+
+        override func hitTest(_: NSPoint) -> NSView? { nil }  // clicks belong to the island
+        override func viewDidChangeEffectiveAppearance() { tint() }  // also when the accent colour changes
+        override func layout() { super.layout(); move() }
+
+        /// Runs only while the view is in a window: SwiftUI removes it when nothing plays.
+        override func viewDidMoveToWindow() {
+            timer?.invalidate()
+            timer = nil
+            guard window != nil else { return }
+            let t = Timer(timeInterval: 1 / voiceFPS, repeats: true) { [weak self] _ in self?.move() }
+            RunLoop.main.add(t, forMode: .common)
+            timer = t
+        }
+
+        func tint() {
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                for bar in bars { bar.backgroundColor = NSColor.controlAccentColor.cgColor }
+            }
+        }
+
+        private func move() {
+            let date = Date()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            for (i, bar) in bars.enumerated() {
+                let level = store.level(at: date, lagFrames: Double(abs(i - 2)))
+                    // macOS voice: no levels to read, so a calm idle motion.
+                    ?? (0.35 + 0.25 * sin(date.timeIntervalSinceReferenceDate * 4 + Double(i) * 0.9))
+                let h = (4 + 18 * CGFloat(level * Self.weights[i])) * scale
+                let x = bounds.midX + (CGFloat(i) * 6 - Bars.size.width / 2) * scale
+                bar.frame = CGRect(x: x, y: bounds.midY - h / 2, width: 3 * scale, height: h)
+                bar.cornerRadius = 1.5 * scale
+            }
+            CATransaction.commit()
+        }
     }
 }
 
@@ -270,8 +367,7 @@ struct VoiceVisual: View {
         if visualizer == "swirl" {
             Swirl(store: store, size: large ? 30 : 20)
         } else {
-            Bars(store: store)
-                .scaleEffect(large ? 1 : 0.75)
+            Bars(store: store, scale: large ? 1 : 0.75)
                 .foregroundStyle(store.muted ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Color.accentColor))
         }
     }
@@ -745,19 +841,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         store.reload()
         seenMutedAttempt = store.mutedAttempt  // don't flash for one that happened before launch
         refreshIcon()
+        watchFiles()
         showControls()
-        // The hook and the terminal also change these files; stay in step with them.
-        Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-            self?.store.reload()
-            self?.refreshIcon()
-        }
-        // Hover is read from the pointer position: the notch window changes size under the
-        // pointer, which tracking areas miss. Needs no permission.
-        Timer.scheduledTimer(withTimeInterval: 1.0 / 20, repeats: true) { [weak self] _ in self?.tickNotch() }
-        // Pointer moves update hover and click-through at once, so the first click on the island lands.
-        // Only near the notch: elsewhere the 20 Hz timer is enough, and moves are frequent.
-        NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved]) { [weak self] _ in self?.pointerMoved() }
-        NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved]) { [weak self] e in self?.pointerMoved(); return e }
         let nc = NotificationCenter.default
         nc.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             self?.notch.geo = .current()
@@ -776,6 +861,31 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             notchPanel.orderOut(nil)
         }
+        tickNotch()
+    }
+
+    private var folderWatch: DispatchSourceFileSystemObject?
+
+    /// The hook and the terminal also change these files. The hook replaces them, which the folder
+    /// reports at once. A slow check covers what it doesn't report: a file rewritten in place, and
+    /// the end of the island's peek.
+    func watchFiles() {
+        let fd = open(home, O_EVTONLY)
+        if fd >= 0 {
+            let watch = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: .write, queue: .main)
+            watch.setEventHandler { [weak self] in self?.refresh() }
+            watch.setCancelHandler { close(fd) }
+            watch.resume()
+            folderWatch = watch
+        }
+        let t = Timer.scheduledTimer(withTimeInterval: fd >= 0 ? 2 : 0.5, repeats: true) { [weak self] _ in self?.refresh() }
+        t.tolerance = 0.2
+    }
+
+    func refresh() {
+        store.reload()
+        refreshIcon()
+        tickNotch()
     }
 
     /// The notch window never changes size: it is as big as the open island plus room for the
@@ -794,6 +904,35 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         notch.expanded = open
         notch.hover = false
         if haptic { playHaptic() }
+        followPointer()
+    }
+
+    private var hoverTimer: Timer?
+    private var pointerMonitors: [Any] = []
+
+    /// Follow the pointer only while there is an island for it to touch; idle, nothing runs.
+    /// Hover is read from the pointer position: the notch window changes size under the
+    /// pointer, which tracking areas miss. Needs no permission.
+    func followPointer() {
+        let shown = notchPanel.isVisible
+        let busy = shown && (store.speaking || notch.expanded || notch.mutedFlash || notch.hover)
+        if busy && hoverTimer == nil {
+            hoverTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 20, repeats: true) { [weak self] _ in self?.tickNotch() }
+        } else if !busy, let t = hoverTimer {
+            t.invalidate()
+            hoverTimer = nil
+        }
+        // Pointer moves update hover and click-through at once, so the first click on the island lands.
+        let touchable = busy || (shown && notch.ready)
+        if touchable && pointerMonitors.isEmpty {
+            pointerMonitors = [
+                NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved]) { [weak self] _ in self?.pointerMoved() },
+                NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved]) { [weak self] e in self?.pointerMoved(); return e },
+            ].compactMap { $0 }
+        } else if !touchable && !pointerMonitors.isEmpty {
+            pointerMonitors.forEach(NSEvent.removeMonitor)
+            pointerMonitors = []
+        }
     }
 
     private var pointerWasNear = false
@@ -804,6 +943,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func tickNotch() {
+        defer { followPointer() }
         guard notchPanel.isVisible else { return }
         // Something tried to play while muted: show it for a few seconds and shake, with a buzz.
         if store.mutedAttempt > seenMutedAttempt {
@@ -866,8 +1006,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSHapticFeedbackManager.defaultPerformer.perform(p, performanceTime: .now)
     }
 
+    private var shownSymbol = ""
     func refreshIcon() {
         let symbol = store.volumeSymbol
+        if symbol == shownSymbol { return }  // setting the image redraws the menu bar even when it is the same
+        shownSymbol = symbol
         let image = NSImage(systemSymbolName: symbol, accessibilityDescription: store.muted ? "Replies muted" : "Replies spoken")
         image?.isTemplate = true
         item.button?.image = image

@@ -19,10 +19,10 @@ import hashlib
 import json
 import math
 import os
+import signal
 import socket
 import subprocess
 import sys
-import threading
 import time
 import tkinter as tk
 
@@ -35,6 +35,8 @@ VOICE_FILE = os.path.join(HOME, "tts-voice")
 VOLUME_FILE = os.path.join(HOME, "tts-volume")  # Claude Voice's own volume, 5 to 100 (percent)
 ORIGIN = os.path.join(HOME, "tts-origin.json")
 LAST = os.path.join(HOME, "tts-cache", "last.json")
+STOPPED = os.path.join(HOME, "tts-stopped-at")  # time of the last Stop
+PLAYERS = os.path.join(HOME, "tts-players")     # one file per playing player process, named by its pid
 HOOK = os.path.join(HOME, "hooks", "speak-reply.py")
 VOICES = [os.path.join(HOME, "tts-voices.json"), os.path.join(HOME, "hooks", "tts-voices.json")]
 
@@ -81,6 +83,41 @@ def run_hook(*flags):
         return subprocess.Popen([python_exe(), HOOK, *flags], **kw)
     except OSError:
         return None
+
+
+def stop_playing():
+    """Stop the reply that is playing and cancel the queued ones: what speak-reply.py --stop does
+    (keep the two in step), without the wait for another Python to start."""
+    with open(STOPPED + ".tmp", "w", encoding="utf-8") as f:
+        f.write(repr(time.time()))
+    for _ in range(40):
+        try:
+            os.replace(STOPPED + ".tmp", STOPPED)
+            break
+        except PermissionError:  # Windows: a worker has it open for a moment
+            time.sleep(0.025)
+    try:
+        pids = os.listdir(PLAYERS)
+    except OSError:  # nothing has played yet
+        pids = []
+    for pid in pids:
+        try:
+            os.kill(int(pid), signal.SIGTERM)
+        except (ValueError, OSError):  # not a pid, already gone, or not ours
+            pass
+        try:
+            os.remove(os.path.join(PLAYERS, pid))
+        except OSError:
+            pass
+
+
+def file_stamp(path):
+    """Identity of the file's current content, or None when it is absent."""
+    try:
+        s = os.stat(path)
+    except OSError:
+        return None
+    return s.st_mtime_ns, s.st_size, s.st_ino
 
 
 def load_voices():
@@ -138,12 +175,23 @@ class Store:
         self.levels, self.level_hz, self.started = [], 30.0, 0.0
         self.muted_attempt = 0.0
         self.volume = 100
+        self.stamps = None
+        self.info = {}
 
     @property
     def voice(self):
         return next((v for v in self.voices if v["id"] == self.voice_id), self.voices[0])
 
     def reload(self):
+        """Read the files again, only if one changed: the origin file holds up to 160 s of levels."""
+        stamps = [file_stamp(p) for p in (MUTE, VOICE_FILE, VOLUME_FILE, ORIGIN)]
+        if stamps == self.stamps:
+            return
+        if self.stamps is None or stamps[3] != self.stamps[3]:
+            self.info = read_json(ORIGIN)
+            if not self.info:
+                stamps[3] = ()  # perhaps caught mid-write: read it again next time
+        self.stamps = stamps
         self.muted = os.path.exists(MUTE)
         try:
             with open(VOICE_FILE, encoding="utf-8") as f:
@@ -151,7 +199,7 @@ class Store:
         except OSError:
             self.voice_id = self.voices[0]["id"]
         self.volume = read_volume()
-        info = read_json(ORIGIN)
+        info = self.info
         self.project = info.get("project")
         self.link = info.get("link")
         self.kind = info.get("kind", "reply")
@@ -179,7 +227,7 @@ class Store:
     def set_muted(self, on):
         if on:
             open(MUTE, "w").close()
-            run_hook("--stop")
+            stop_playing()
         else:
             try:
                 os.remove(MUTE)
@@ -192,7 +240,7 @@ class Store:
             f.write(voice["id"])
         self.reload()
         if not self.speaking and not self.muted:
-            threading.Thread(target=self._stop_then, args=("--preview",), daemon=True).start()
+            self._stop_then("--preview")
 
     def set_volume(self, percent, preview=False):
         """Save the volume; the hook reads it for the next sound, and the player that is
@@ -203,24 +251,25 @@ class Store:
             f.write(str(self.volume))
         os.replace(tmp, VOLUME_FILE)
         if preview and not self.speaking and not self.muted:
-            threading.Thread(target=self._stop_then, args=("--preview",), daemon=True).start()
+            self._stop_then("--preview")
 
     def replay(self):
-        threading.Thread(target=self._stop_then, args=("--replay",), daemon=True).start()
+        self._stop_then("--replay")
 
     @staticmethod
     def _stop_then(flag):
-        """Stop what plays, wait for that, then start the new one (so Stop can't cancel it too)."""
-        stop = run_hook("--stop")
-        if stop:
-            stop.wait()
+        """Stop what plays, then start the new one (which began after the Stop, so isn't cancelled by it)."""
+        stop_playing()
         run_hook(flag)
 
 
+def rounded_points(x0, y0, x1, y1, r):
+    return [x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1, x1 - r, y1,
+            x0 + r, y1, x0, y1, x0, y1 - r, x0, y0 + r, x0, y0]
+
+
 def rounded(c, x0, y0, x1, y1, r, **kw):
-    pts = [x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1, x1 - r, y1,
-           x0 + r, y1, x0, y1, x0, y1 - r, x0, y0 + r, x0, y0]
-    return c.create_polygon(pts, smooth=True, **kw)
+    return c.create_polygon(rounded_points(x0, y0, x1, y1, r), smooth=True, **kw)
 
 
 class Island:
@@ -244,12 +293,12 @@ class Island:
         self.scale = max(1.0, self.root.winfo_fpixels("1i") / 96.0)
         self.canvas = tk.Canvas(self.root, bg=KEY if self.transparent else BG, highlightthickness=0, bd=0)
         self.canvas.pack(fill="both", expand=True)
-        self.canvas.bind("<Button-1>", self.click)
-        self.canvas.bind("<B1-Motion>", self.drag)
-        self.canvas.bind("<ButtonRelease-1>", self.release)
-        self.canvas.bind("<MouseWheel>", self.wheel)                            # Windows
-        self.canvas.bind("<Button-4>", lambda e: self.wheel(e, 1))               # X11 wheel up
-        self.canvas.bind("<Button-5>", lambda e: self.wheel(e, -1))              # X11 wheel down
+        self.canvas.bind("<Button-1>", lambda e: self.input(self.click, e))
+        self.canvas.bind("<B1-Motion>", lambda e: self.input(self.drag, e))
+        self.canvas.bind("<ButtonRelease-1>", lambda e: self.input(self.release, e))
+        self.canvas.bind("<MouseWheel>", lambda e: self.input(self.wheel, e))     # Windows
+        self.canvas.bind("<Button-4>", lambda e: self.input(self.wheel, e, 1))   # X11 wheel up
+        self.canvas.bind("<Button-5>", lambda e: self.input(self.wheel, e, -1))  # X11 wheel down
         self.track = None      # (x0, x1, y0, y1) of the volume slider while the controls show
         self.dragging = False
         self.canvas.bind("<Button-3>", self.menu)
@@ -268,6 +317,9 @@ class Island:
         self.store.reload()
         self.seen_attempt = self.store.muted_attempt  # don't replay a shake from before we started
         self.frame = 0
+        self.job = None                       # the scheduled tick
+        self.drawn = self.drawn_bars = None   # what the canvas shows now
+        self.bar_ids, self.bars_at = [], (0, 0)
 
     def S(self, v):
         return int(round(v * self.scale))
@@ -304,6 +356,13 @@ class Island:
         return x <= px < x + self.root.winfo_width() and y <= py < y + self.root.winfo_height()
 
     # -- input ---------------------------------------------------------------------------------
+    def input(self, handler, *args):
+        """Show the result of a click or drag at once; the next tick may be a tenth of a second away."""
+        handler(*args)
+        if self.job:
+            self.root.after_cancel(self.job)
+        self.tick()
+
     def click(self, event):
         for x0, y0, x1, y1, action in self.hits:
             if x0 <= event.x <= x1 and y0 <= event.y <= y1:
@@ -363,15 +422,32 @@ class Island:
         self.left_at = None
 
     # -- drawing -------------------------------------------------------------------------------
-    def bars(self, now, x, cy, active, color):
-        S = self.S
+    def bar_heights(self, now, active):
+        if not active:
+            return [self.S(4)] * len(WEIGHTS)
+        heights = []
         for i, w in enumerate(WEIGHTS):
-            level = self.store.level_at(now, abs(i - 2)) if active else 0.0
-            if active and level is None:  # no levels (the Windows voice): a calm idle motion
+            level = self.store.level_at(now, abs(i - 2))
+            if level is None:  # no levels (the Windows voice): a calm idle motion
                 level = 0.35 + 0.25 * math.sin(now * 4 + i * 0.9)
-            h = S(4 + 18 * (level or 0) * w) if active else S(4)
-            bx = x + i * S(6)
-            rounded(self.canvas, bx, cy - h / 2, bx + S(3), cy + h / 2, S(1.5), fill=color, outline=color)
+            heights.append(self.S(4 + 18 * level * w))
+        return heights
+
+    def bar_box(self, i, h):
+        x, cy = self.bars_at
+        bx = x + i * self.S(6)
+        return bx, cy - h / 2, bx + self.S(3), cy + h / 2, self.S(1.5)
+
+    def bars(self, heights, x, cy, color):
+        self.bars_at = (x, cy)
+        self.bar_ids = [rounded(self.canvas, *self.bar_box(i, h), fill=color, outline=color)
+                        for i, h in enumerate(heights)]
+
+    def move_bars(self, heights):
+        for i, h in enumerate(heights):
+            if h != self.drawn_bars[i]:
+                self.canvas.coords(self.bar_ids[i], *rounded_points(*self.bar_box(i, h)))
+        self.drawn_bars = heights
 
     def badge(self, cx, cy, r):
         project = self.store.project or "?"
@@ -420,7 +496,12 @@ class Island:
         return x1 + S(6)
 
     def draw(self, now, is_open):
+        """Bring the canvas up to date. Everything drawn below must be in `state`: while that is the
+        same only the bars move, and with nothing playing nothing is touched."""
         S, st, c = self.S, self.store, self.canvas
+        heights = self.bar_heights(now, is_open and st.speaking)
+        state = (is_open, st.project, st.kind, st.title, st.link, st.part, st.parts, st.muted, st.volume,
+                 st.voice_id, st.speaking, self.dragging)
         W, H = (S(540), S(60)) if is_open else (S(112), S(36))
         if (W, H) != self.size:
             self.size = (W, H)
@@ -430,6 +511,9 @@ class Island:
         shake = math.sin(now * 60) * S(5) * max(0.0, (self.shake_until - now) / 0.6) if now < self.shake_until else 0
         if shake:
             self.root.geometry(f"+{int((self.root.winfo_screenwidth() - W) // 2 + shake)}+{S(8)}")
+        if state == self.drawn:
+            return self.move_bars(heights) if heights != self.drawn_bars else None
+        self.drawn, self.drawn_bars, self.bar_ids = state, heights, []
         c.delete("all")
         self.hits = []
         self.track = None
@@ -441,7 +525,7 @@ class Island:
             if st.muted:
                 c.create_text(H + S(8), cy, anchor="w", text="Muted", fill=RED, font=(FONT, 10, "bold"))
             else:
-                self.bars(now, H + S(8), cy, False, accent)
+                self.bars(heights, H + S(8), cy, accent)
             self.hits.append((0, 0, W, H, self.toggle_open))
             return
         self.badge(H / 2, cy, H * 0.3)
@@ -457,18 +541,24 @@ class Island:
         t = c.create_text(left, cy + S(10), anchor="w", text=second, fill=DIM, font=(FONT, 9))
         bx0, by0, bx1, by1 = c.bbox(t)
         self.hits.append((bx0, by0, bx1, by1, self.pick_voice))
-        self.bars(now, S(214), cy, st.speaking, accent)
+        self.bars(heights, S(214), cy, accent)
         self.slider(S(278), S(352), cy)
         x = S(366)
-        x = self.button(x, cy, "Stop", lambda: run_hook("--stop"), RED if st.speaking else DIM, 44)
+        x = self.button(x, cy, "Stop", stop_playing, RED if st.speaking else DIM, 44)
         x = self.button(x, cy, "Replay", st.replay, FG, 56)
         self.button(x, cy, "Unmute" if st.muted else "Mute", lambda: st.set_muted(not st.muted),
                     RED if st.muted else FG, 56)
 
     # -- loop ----------------------------------------------------------------------------------
+    def moving(self, now):
+        """Whether the picture changes by itself: a shake, or bars whose levels haven't run out."""
+        st = self.store
+        return now < self.shake_until or (st.speaking and (
+            not st.levels or (now - st.started) * st.level_hz - 2 < len(st.levels)))
+
     def tick(self):
         now = time.time()
-        if self.frame % 3 == 0 or not self.shown:  # files at 10 Hz, drawing at 30
+        if self.frame % 3 == 0 or not self.moving(now):  # files at 10 Hz, drawing at 30
             self.store.reload()
         self.frame += 1
         visible, is_open = self.update_mode(now)
@@ -482,7 +572,8 @@ class Island:
         elif self.shown:
             self.root.withdraw()
             self.shown = False
-        self.root.after(int(1000 / FPS) if visible else 250, self.tick)
+        delay = int(1000 / FPS) if self.moving(now) else 100 if visible else 250
+        self.job = self.root.after(delay, self.tick)
 
     def run(self):
         self.tick()

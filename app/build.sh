@@ -28,6 +28,8 @@ cat > "$agent" <<EOF
   <key>Label</key><string>$bundle</string>
   <key>ProgramArguments</key><array><string>$app/Contents/MacOS/claude-voice</string></array>
   <key>RunAtLoad</key><true/>
+  <!-- Without this launchd throttles the app like a daemon, and clicks lag when the Mac is busy. -->
+  <key>ProcessType</key><string>Interactive</string>
 </dict></plist>
 EOF
 launchctl bootout gui/$(id -u)/$bundle 2>/dev/null || true

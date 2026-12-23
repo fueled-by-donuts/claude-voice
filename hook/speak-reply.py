@@ -19,8 +19,6 @@ Read any text in full (a story, a doc), shown as requested by this session:
     speak-reply.py --say "Title" < text.md     (returns at once; Stop ends it)
 """
 import contextlib
-import glob
-import hashlib
 import json
 import os
 import re
@@ -30,9 +28,8 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.request
-import wave
-from array import array
+# Modules only the worker needs (urllib.request above all) are imported where they are used:
+# loading them here doubled the CPU of the hook and of --stop.
 
 WINDOWS = sys.platform == "win32"
 LINUX = sys.platform.startswith("linux")
@@ -132,9 +129,9 @@ def clean(text, limit=MAX_CHARS):
     text = re.sub(r"\[\[.*?\]\]", "", text)  # `say` embedded commands
     text = re.sub(r"(?:~|\.{1,2})?(?:/[\w.@-]+){2,}/?",
                   lambda m: m.group().rstrip("/").rsplit("/", 1)[-1], text)  # paths
-    text = re.sub(r"(?:[A-Za-z]:)?(?:\\+[\w.@-]+){2,}\\?",
+    text = re.sub(r"(?:[A-Za-z]:|(?<!\\))(?:\\+[\w.@-]+){2,}\\?",
                   lambda m: m.group().rstrip("\\").rsplit("\\", 1)[-1], text)  # Windows paths
-    text = re.sub(r"^\s*(#{1,6}|[-*+]|>)\s+", "", text, flags=re.M)
+    text = re.sub(r"^[^\S\n]*(#{1,6}|[-*+]|>)\s+", "", text, flags=re.M)
     text = re.sub(r"[`*]", "", text)
     lines = [l.strip() for l in text.splitlines() if l.strip()]
     text = " ".join(l if l[-1] in ".!?:;," else l + "." for l in lines)
@@ -229,6 +226,7 @@ def elevenlabs_audio(text):
     key = elevenlabs_key()
     if not key:
         return None
+    import urllib.request
     req = urllib.request.Request(
         f"https://api.elevenlabs.io/v1/text-to-speech/{voice}?output_format=mp3_44100_128",
         data=json.dumps({"text": text, "model_id": MODEL_ID}).encode(),
@@ -244,6 +242,7 @@ def desktop_session_dirs():
     """Folders where the Claude desktop app keeps one record per Code session."""
     if WINDOWS:
         roots = [os.path.join(os.environ.get("APPDATA", ""), "Claude")]
+        import glob
         # the Microsoft Store package keeps %APPDATA% inside its own folder
         roots += glob.glob(os.path.join(os.environ.get("LOCALAPPDATA", ""), "Packages", "Claude_*",
                                         "LocalCache", "Roaming", "Claude"))
@@ -254,22 +253,51 @@ def desktop_session_dirs():
     return [os.path.join(r, "claude-code-sessions") for r in roots]
 
 
+def desktop_session_records():
+    """Paths of every session record, last written first: the session that just replied is near the top."""
+    found = []
+    for root in desktop_session_dirs():
+        folders = [root]
+        for _ in range(2):  # <root>/<account>/<workspace>/local_*.json
+            below = []
+            for folder in folders:
+                try:
+                    with os.scandir(folder) as entries:
+                        below += [e.path for e in entries if e.is_dir()]
+                except OSError:
+                    pass
+            folders = below
+        for folder in folders:
+            try:
+                with os.scandir(folder) as entries:
+                    found += [(e.stat().st_mtime, e.path) for e in entries
+                              if e.name.startswith("local_") and e.name.endswith(".json")]
+            except OSError:
+                pass
+    return [path for _, path in sorted(found, reverse=True)]
+
+
 def desktop_session_link(session_id):
     """claude:// link that opens this Claude Code session in the Claude desktop app, or None.
     The hook knows the CLI's session id; the app names the same session `local_<uuid>` in its
-    own record, which says which CLI session it wraps."""
+    own record, which says which CLI session it wraps. A record runs to hundreds of KB and there
+    is one per session ever opened, but the ids come first: only a record whose first 4 KB
+    don't rule it out is read whole."""
     if not session_id:
         return None
-    for root in desktop_session_dirs():
-        for path in glob.glob(os.path.join(root, "*", "*", "local_*.json")):
-            try:
-                with open(path, encoding="utf-8") as f:
-                    record = json.load(f)
-            except (OSError, ValueError):
-                continue
-            if isinstance(record, dict) and record.get("cliSessionId") == session_id:
-                app_id = record.get("sessionId") or os.path.basename(path)[:-5]
-                return f"claude://code/continue?session={app_id}"
+    for path in desktop_session_records():
+        try:
+            with open(path, "rb", buffering=0) as f:
+                head = f.read(4096)
+                named = re.search(rb'"cliSessionId"\s*:\s*"([^"\\]*)"', head)
+                if named and named.group(1) != session_id.encode():
+                    continue
+                record = json.loads((head + f.read()).decode("utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(record, dict) and record.get("cliSessionId") == session_id:
+            app_id = record.get("sessionId") or os.path.basename(path)[:-5]
+            return f"claude://code/continue?session={app_id}"
     return None
 
 
@@ -307,6 +335,8 @@ def loudness(mp3_path):
     cmd = decode_cmd(mp3_path, wav)
     if not cmd:
         return []
+    import wave
+    from array import array
     try:
         subprocess.run(cmd, check=True, capture_output=True, timeout=20)
         with wave.open(wav) as w:
@@ -360,13 +390,14 @@ def project_label(cwd):
     return os.path.basename(cwd) or cwd
 
 
-def mark_origin(cwd, speaking, levels=None, link=None, extra=None):
+def mark_origin(cwd, speaking, levels=None, link=None, extra=None, started=None):
     """Record which session is speaking, so the menu bar app can jump to it and draw its levels.
+    `link`: None looks it up; "" says it was looked up and there is none. `started`: when the levels begin.
     `extra` marks a read-aloud request: {"kind": "request", "title", "part", "parts"}."""
-    info = {"link": link or origin_link(), "project": project_label(cwd),
+    info = {"link": (origin_link() if link is None else link) or None, "project": project_label(cwd),
             "speaking": speaking, "kind": "reply", **(extra or {})}
     if speaking and levels:
-        info.update(levels=levels, levelHz=LEVEL_HZ, started=time.time())
+        info.update(levels=levels, levelHz=LEVEL_HZ, started=started or time.time())
     tmp = ORIGIN + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(info, f)
@@ -384,7 +415,7 @@ def save_last(text, cwd, audio, link=None):
     elif os.path.exists(mp3):
         os.remove(mp3)
     with open(os.path.join(LAST_DIR, "last.json"), "w", encoding="utf-8") as f:
-        json.dump({"text": text, "cwd": cwd, "link": link or origin_link(), "voice": voice_id()}, f)
+        json.dump({"text": text, "cwd": cwd, "link": (origin_link() if link is None else link) or None, "voice": voice_id()}, f)
 
 
 STOPPED = os.path.join(HOME, "tts-stopped-at")  # time of the last Stop; anything started before it is cancelled
@@ -584,6 +615,26 @@ def stop():
             pass
 
 
+def play_clip(path, cwd, link=None, extra=None):
+    """Play the MP3 at once and add its levels as soon as they are computed: decoding a long clip
+    takes a while, and the voice shouldn't wait for the bars."""
+    import threading
+    mark_origin(cwd, True, link=link, extra=extra)
+    started = time.time()
+
+    def add_levels():
+        levels = loudness(path)
+        if levels:
+            mark_origin(cwd, True, levels, link, extra, started)
+
+    drawing = threading.Thread(target=add_levels, daemon=True)
+    drawing.start()
+    try:
+        run_player(player_cmd(path))
+    finally:
+        drawing.join()  # so "speaking" can't be written after the caller says it ended
+
+
 def play(text, cwd, audio_path, started, link=None):
     """Play one reply under the lock, so parallel sessions take turns.
     Skipped if muted, or if Stop was pressed after `started` (while it was fetched or queued)."""
@@ -593,8 +644,7 @@ def play(text, cwd, audio_path, started, link=None):
             return
         try:
             if audio_path:
-                mark_origin(cwd, True, loudness(audio_path), link)
-                run_player(player_cmd(audio_path))
+                play_clip(audio_path, cwd, link)
             else:
                 mark_origin(cwd, True, link=link)
                 run_player(say_cmd(), text)
@@ -607,6 +657,8 @@ def speak(text, cwd, started=None, link=None):
     started = started or time.time()
     if muted():  # muted between the reply and now: spend nothing, keep the last reply as it was
         return
+    if link is None:
+        link = origin_link() or ""  # once here, not in each of the writes below
     audio = elevenlabs_audio(text)  # fetched before the lock, so it overlaps another reply playing
     save_last(text, cwd, audio, link)
     if not audio:
@@ -642,7 +694,8 @@ def read_aloud(text, cwd, title, link=None):
     The next part is fetched while the current one plays. Stop cancels the rest."""
     import threading
     started = time.time()
-    link = link or origin_link()
+    if link is None:
+        link = origin_link() or ""
     parts = split_parts(text)
     fetched = {}
 
@@ -668,8 +721,7 @@ def read_aloud(text, cwd, title, link=None):
                     run_player(say_cmd(), part)
                 else:
                     with temp_audio(audio) as path:
-                        mark_origin(cwd, True, loudness(path), link, extra)
-                        run_player(player_cmd(path))
+                        play_clip(path, cwd, link, extra)
                 # Checked here too, so a Stop doesn't wait for the next part's download.
                 if stopped_since(started):
                     return
@@ -733,6 +785,7 @@ def preview():
     line = preview_line(voice)
     if voice == "say":
         return run_player(say_cmd(), line)
+    import hashlib
     digest = hashlib.sha1(line.encode()).hexdigest()[:8]
     cache = os.path.join(HOME, "tts-cache", f"preview-{voice}-{digest}.mp3")
     if not os.path.exists(cache):
@@ -761,7 +814,7 @@ def main():
     if sys.argv[1:] == ["--stop"]:
         return stop()
     if sys.argv[1:2] == ["--say-worker"]:
-        return read_aloud(sys.stdin.read(), sys.argv[3], sys.argv[2], sys.argv[4] or None)
+        return read_aloud(sys.stdin.read(), sys.argv[3], sys.argv[2], sys.argv[4])
     if sys.argv[1:2] == ["--say"]:
         title = sys.argv[2] if len(sys.argv) > 2 else "Read aloud"
         text = clean(sys.stdin.read(), limit=0)
@@ -777,18 +830,18 @@ def main():
         return
     if sys.argv[1:2] == ["--worker"]:
         return speak(sys.stdin.read(), sys.argv[2] if len(sys.argv) > 2 else "",
-                     link=sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else None)
+                     link=sys.argv[3] if len(sys.argv) > 3 else None)
     payload = json.load(sys.stdin)
     text = clean(payload.get("last_assistant_message") or "")
     if sys.argv[1:] == ["--print"]:
         return print(text)
     if not text:
         return
-    link = origin_link(payload.get("session_id"))
+    link = origin_link(payload.get("session_id")) or ""
     if os.path.exists(MUTE):
         return note_muted(payload.get("cwd") or os.getcwd(), link=link)
     worker = spawn_detached(
-        [sys.executable, os.path.abspath(__file__), "--worker", payload.get("cwd") or os.getcwd(), link or ""])
+        [sys.executable, os.path.abspath(__file__), "--worker", payload.get("cwd") or os.getcwd(), link])
     worker.stdin.write(text.encode())
     worker.stdin.close()
 
