@@ -26,6 +26,8 @@ if [[ $1 == install ]]; then
   plutil -insert ProgramArguments -array "$agent"
   plutil -insert ProgramArguments.0 -string "$3" "$agent"
   plutil -insert RunAtLoad -bool true "$agent"
+  # Without this launchd throttles the app like a daemon, and clicks lag when the Mac is busy.
+  plutil -insert ProcessType -string Interactive "$agent"
   print -r -- "$2" > "$claude/claude-voice-app-version"
 else
   $py "$here/hook/register_hook.py" uninstall "$claude/settings.json"
