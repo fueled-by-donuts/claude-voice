@@ -342,6 +342,41 @@ class DesktopLink(Base):
         self.record("local_ok-1", "cli-1")
         self.assertEqual(hook.origin_link("cli-1"), "claude://code/continue?session=local_ok-1")
 
+    def test_other_sessions_records_are_not_read_whole(self):
+        """A record is hundreds of KB and there is one per session ever opened."""
+        for i in range(20):
+            self.record(f"local_{i}", f"cli-{i}")
+        folder = os.path.join(self.sessions, "account", "org")
+        for name in os.listdir(folder):
+            with open(os.path.join(folder, name)) as f:
+                record = json.load(f)
+            with open(os.path.join(folder, name), "w") as f:
+                json.dump({**record, "config": "x" * 50000}, f)
+        parsed, real = [], json.loads
+        json.loads = lambda s, *a, **k: parsed.append(len(s)) or real(s, *a, **k)
+        self.addCleanup(setattr, json, "loads", real)
+        self.assertEqual(hook.origin_link("cli-7"), "claude://code/continue?session=local_7")
+        self.assertEqual(len(parsed), 1)
+        self.assertIsNone(hook.origin_link("a-terminal-session"))
+        self.assertEqual(len(parsed), 1)
+
+    def test_a_record_whose_id_comes_late_is_still_found(self):
+        folder = os.path.join(self.sessions, "a", "b")
+        os.makedirs(folder)
+        with open(os.path.join(folder, "local_late.json"), "w") as f:
+            json.dump({"config": "x" * 9000, "sessionId": "local_late", "cliSessionId": "cli-1"}, f)
+        self.assertEqual(hook.origin_link("cli-1"), "claude://code/continue?session=local_late")
+
+    def test_a_terminal_session_is_looked_up_once_per_reply(self):
+        looked = []
+        hook.desktop_session_records = lambda real=hook.desktop_session_records: looked.append(1) or real()
+        self.addCleanup(setattr, hook, "desktop_session_records", hook.desktop_session_records.__defaults__[0])
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "cli-terminal"
+        hook.player_cmd = lambda path: [sys.executable, "-c", "import time; time.sleep(0.05)"]
+        hook.speak("Hi.", self.dir)
+        self.assertEqual(len(looked), 1)
+        self.assertIsNone(json.load(open(hook.ORIGIN))["link"])
+
     def test_read_aloud_finds_its_session_from_the_environment(self):
         self.record("local_ccc-333", "cli-3")
         os.environ["CLAUDE_CODE_SESSION_ID"] = "cli-3"
