@@ -8,6 +8,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -135,11 +136,41 @@ class Pill(unittest.TestCase):
         self.assertEqual(self.volume_file(), "52")
         self.assertEqual(hooks, [], "no line while dragging")
         self.island.release(self.at(0.5))
-        for _ in range(50):
-            if ("--preview",) in hooks:
-                break
-            time.sleep(0.02)
-        self.assertEqual(hooks, [("--stop",), ("--preview",)])
+        self.assertEqual(hooks, [("--preview",)])
+        with open(os.path.join(CLAUDE, "tts-stopped-at")) as f:
+            self.assertLess(time.time() - float(f.read()), 5, "whatever was playing is stopped first")
+
+    def canvas_calls(self, frames):
+        """Canvas changes over some frames."""
+        c, calls = self.island.canvas, []
+        for name in ("create_polygon", "create_text", "create_oval", "coords", "delete"):
+            real = getattr(c, name)
+            setattr(c, name, lambda *a, _real=real, _name=name, **k: calls.append(_name) or _real(*a, **k))
+        self.frames(frames)
+        return calls
+
+    def test_a_still_pill_is_not_redrawn(self):
+        self.origin({"speaking": False, "project": "acme-shop", "link": LINK, "kind": "reply"})
+        self.island.user_open = self.island.hover = True
+        self.frames()
+        self.assertEqual(self.canvas_calls(10), [])
+
+    def test_while_speaking_only_the_bars_move(self):
+        self.frames()
+        self.assertEqual(set(self.canvas_calls(20)), {"coords"})
+
+    def test_stop_ends_the_player_and_cancels_what_is_queued(self):
+        player = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        self.addCleanup(player.kill)
+        os.makedirs(pill.PLAYERS, exist_ok=True)
+        for name in (str(player.pid), "not-a-pid"):
+            open(os.path.join(pill.PLAYERS, name), "w").close()
+        before = time.time()
+        pill.stop_playing()
+        player.wait(5)
+        self.assertEqual(os.listdir(pill.PLAYERS), [])
+        with open(pill.STOPPED) as f:
+            self.assertGreaterEqual(float(f.read()), before)
 
     def test_the_wheel_over_the_slider_moves_it_in_steps_of_5(self):
         self.addCleanup(lambda: os.path.exists(os.path.join(CLAUDE, "tts-volume")) and os.remove(os.path.join(CLAUDE, "tts-volume")))
