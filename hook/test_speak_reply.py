@@ -802,7 +802,8 @@ class LinuxLevels(Base):
                 s.settimeout(1)
                 s.connect(sock)
                 s.sendall(b'{"command": ["get_property", "volume"], "request_id": 1}\n')
-                return json.loads(next(l for l in s.recv(4096).splitlines() if b"request_id" in l))["data"]
+                with s.makefile("rb") as lines:  # mpv's own events can arrive before the reply
+                    return json.loads(next(l for l in lines if b"request_id" in l))["data"]
         self.assertTrue(self.wait_until(lambda: os.path.exists(sock)), "mpv opened no control socket")
         self.assertEqual(volume_now(), 80)
         self.write_volume("25")
