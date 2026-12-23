@@ -5,9 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Claude Voice: hear Claude Code's replies</title>
 <meta name="description" content="Claude Voice reads Claude Code's replies out loud and shows them in a notch island or a floating pill. Click the session's name to open the session that spoke. macOS, Windows and Linux.">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&display=swap">
+<link rel="preload" href="archivo.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="touch-icon.png">
@@ -93,7 +91,7 @@
 <section id="designs" class="designs">
   <figure>
     <div class="plate mac">
-      <video id="demo" src="island.mp4" poster="island.jpg" width="912" height="502" muted loop playsinline controls preload="metadata" aria-label="Recording of the notch island: a reply from acme-shop plays with moving bars, the island folds to a small badge and opens again on a click; a read-aloud titled Bedtime story plays, marked Requested by acme-shop; a reply that arrives while muted shows a red muted icon."></video>
+      <video id="demo" src="island.mp4" poster="island.jpg" width="912" height="502" muted loop playsinline controls preload="none" aria-label="Recording of the notch island: a reply from acme-shop plays with moving bars, the island folds to a small badge and opens again on a click; a read-aloud titled Bedtime story plays, marked Requested by acme-shop; a reply that arrives while muted shows a red muted icon."></video>
       <button class="play" id="play" hidden>Pause</button>
     </div>
     <figcaption>

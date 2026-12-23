@@ -1,3 +1,5 @@
+/* Latin, trimmed to the widths and weights used here. License: archivo-OFL.txt */
+@font-face { font-family: Archivo; src: url(archivo.woff2) format("woff2"); font-weight: 400 800; font-stretch: 100% 118%; font-display: swap; }
 :root {
   color-scheme: light dark;
   --bg: light-dark(#fff, #0e0e0e);

@@ -2,7 +2,7 @@
 
 Hear Claude Code's replies out loud, and see which session is talking. macOS, Windows and Linux.
 
-![The notch island: a reply from a project called acme-shop opens it with voice bars; a click opens the controls; the voice menu lists the voices with Kate checked; right-clicking the badge shows the Voice animation menu with Bars checked and Swirl as the other choice; a read-aloud titled "Bedtime story" plays, marked "Requested by acme-shop"; a reply that arrives while muted shows a red muted icon and shakes.](docs/demo.gif)
+![The notch island: a reply from a project called acme-shop opens it with voice bars; a click opens the controls; the voice menu lists the voices with Kate checked; right-clicking the badge shows the Voice animation menu with Bars checked and Swirl as the other choice; a read-aloud titled "Bedtime story" plays, marked "Requested by acme-shop"; a reply that arrives while muted shows a red muted icon and shakes.](docs/demo.avif)
 
 - **Spoken replies:** each final reply is read aloud with ElevenLabs, or the system's offline voice without a key. Code blocks and tables are skipped, links and paths shortened, and long replies are cut at 600 characters.
 - **Island or pill:** on a MacBook the island grows out of the notch. Elsewhere a small pill sits at the top of the screen. Both have Stop, Replay, a voice picker, and a volume slider with Mute.
@@ -31,7 +31,7 @@ Or run the commands yourself. Each installer is safe to run again; run it again 
 Needs macOS 14+, Python 3 and the Xcode command line tools.
 
 ```sh
-git clone https://github.com/fueled-by-donuts/claude-voice ~/claude-voice
+git clone --depth 1 https://github.com/fueled-by-donuts/claude-voice ~/claude-voice
 ~/claude-voice/install.sh
 ```
 
@@ -40,7 +40,7 @@ git clone https://github.com/fueled-by-donuts/claude-voice ~/claude-voice
 Needs Python 3.8+ (`winget install Python.Python.3.12`).
 
 ```powershell
-git clone https://github.com/fueled-by-donuts/claude-voice $HOME\claude-voice
+git clone --depth 1 https://github.com/fueled-by-donuts/claude-voice $HOME\claude-voice
 powershell -ExecutionPolicy Bypass -File $HOME\claude-voice\windows\install.ps1
 ```
 
@@ -49,7 +49,7 @@ powershell -ExecutionPolicy Bypass -File $HOME\claude-voice\windows\install.ps1
 Install the packages first. Arch or Omarchy: `sudo pacman -S --needed git python tk mpv espeak-ng ffmpeg xorg-xwayland`. Debian or Ubuntu: `sudo apt install git python3-tk mpv espeak-ng ffmpeg`.
 
 ```sh
-git clone https://github.com/fueled-by-donuts/claude-voice ~/claude-voice
+git clone --depth 1 https://github.com/fueled-by-donuts/claude-voice ~/claude-voice
 ~/claude-voice/linux/install.sh
 ```
 
