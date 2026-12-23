@@ -10,6 +10,9 @@ API key:
   Linux:   env var ELEVENLABS_API_KEY, else the Secret Service (secret-tool store --label=ElevenLabs
            service elevenlabs), else the file ~/.claude/elevenlabs-key (chmod 600)
 Mute:   touch ~/.claude/tts-off     Unmute: rm ~/.claude/tts-off   (or the Claude Voice app)
+Local voice: a voice id starting with "local:" (e.g. local:myvoice) is spoken by a model running on this
+        Mac instead of ElevenLabs. ~/.claude/tts-local.json says which Python runs local-voice-server.py
+        and where the model is; the server starts on the first reply and exits when idle.
 Volume: echo 60 > ~/.claude/tts-volume   (percent, 5 to 100; absent = 100). ElevenLabs audio follows a
         change while it plays (on Linux with mpv); the offline voices take it at their next sentence.
 Stop the current reply and cancel queued ones: speak-reply.py --stop
@@ -48,6 +51,9 @@ ORIGIN = os.path.join(HOME, "tts-origin.json")  # read by the Claude Voice menu 
 LAST_DIR = os.path.join(HOME, "tts-cache")       # last.json + last.mp3: the reply Replay plays again
 VOICE_FILE = os.path.join(HOME, "tts-voice")    # written by the Claude Voice menu bar app
 VOLUME_FILE = os.path.join(HOME, "tts-volume")  # percent, 5 to 100, written by the app's volume slider
+LOCAL_CONFIG = os.path.join(HOME, "tts-local.json")  # local voices: the Python and port of the voice server
+LOCAL_SERVER = os.path.join(os.path.dirname(os.path.realpath(__file__)), "local-voice-server.py")
+LOCAL_PART_CHARS = 300  # a local voice speaks a long reply in parts this size, the next made while one plays
 
 
 def muted():
@@ -236,6 +242,85 @@ def elevenlabs_audio(text):
             return r.read()
     except Exception:
         return None
+
+
+def is_local(voice):
+    return voice.startswith("local:")
+
+
+def local_config():
+    try:
+        with open(LOCAL_CONFIG, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def local_url(cfg, path):
+    return f"http://127.0.0.1:{int(cfg.get('port', 47621))}{path}"
+
+
+def start_local_server(cfg, wait=90):
+    """Start the voice server if it isn't answering, and wait until it is (loading takes seconds).
+    True once it answers. Two hooks starting it at once is harmless: the second can't take the port."""
+    import urllib.request
+
+    def up():
+        try:
+            with urllib.request.urlopen(local_url(cfg, "/health"), timeout=wait) as r:
+                return r.status == 200
+        except Exception:
+            return False
+    if up():
+        return True
+    python = os.path.expanduser(cfg.get("python", ""))
+    if not os.path.exists(python):
+        return False
+    with open(os.path.join(HOME, "tts-local.log"), "ab") as log:
+        subprocess.Popen([python, LOCAL_SERVER, LOCAL_CONFIG], stdin=subprocess.DEVNULL, stdout=log,
+                         stderr=log, start_new_session=True)
+    end = time.time() + wait
+    while time.time() < end:
+        time.sleep(0.5)
+        if up():
+            return True
+    return False
+
+
+def local_audio(text, voice):
+    """MP3 bytes from the local voice server, or None (not set up, failed) so `say` takes over."""
+    cfg = local_config()
+    if not cfg:
+        return None
+    import urllib.error
+    import urllib.request
+    req = urllib.request.Request(local_url(cfg, "/speak"), headers={"Content-Type": "application/json"},
+                                 data=json.dumps({"voice": voice, "text": text}).encode())
+    for attempt in range(2):
+        try:
+            with urllib.request.urlopen(req, timeout=180) as r:
+                return r.read()
+        except urllib.error.URLError as e:
+            if attempt or isinstance(e, urllib.error.HTTPError) or not start_local_server(cfg):
+                return None
+        except Exception:
+            return None
+    return None
+
+
+def voice_audio(text):
+    """MP3 bytes of the text in the chosen voice, or None so the system voice takes over.
+    Every caller goes through here; muted means nothing is generated or sent."""
+    if muted():
+        return None
+    voice = voice_id()
+    if is_local(voice):
+        return local_audio(text, voice) if player_cmd("probe.mp3") is not None else None
+    return elevenlabs_audio(text)
+
+
+def part_chars():
+    return LOCAL_PART_CHARS if is_local(voice_id()) else PART_CHARS
 
 
 def desktop_session_dirs():
@@ -659,7 +744,15 @@ def speak(text, cwd, started=None, link=None):
         return
     if link is None:
         link = origin_link() or ""  # once here, not in each of the writes below
-    audio = elevenlabs_audio(text)  # fetched before the lock, so it overlaps another reply playing
+    if is_local(voice_id()) and len(text) > LOCAL_PART_CHARS:
+        # A local voice takes about half the reply's length to make it: speak it in parts, the
+        # first after one part's wait, the next made while one plays. Replay gets it whole.
+        save_last(text, cwd, None, link)
+        audio = play_parts(split_parts(text, LOCAL_PART_CHARS), cwd, link, started)
+        if audio:
+            save_last(text, cwd, audio, link)
+        return
+    audio = voice_audio(text)  # fetched before the lock, so it overlaps another reply playing
     save_last(text, cwd, audio, link)
     if not audio:
         return play(text, cwd, None, started, link)
@@ -676,31 +769,28 @@ def note_muted(cwd, extra=None, link=None):
 PART_CHARS = 2500  # per ElevenLabs request: the first part starts fast, and Stop lands between parts
 
 
-def split_parts(text):
-    """Cut text into parts of at most PART_CHARS, at sentence ends where possible."""
+def split_parts(text, size=PART_CHARS):
+    """Cut text into parts of at most `size` characters, at sentence ends where possible."""
     parts = []
-    while len(text) > PART_CHARS:
-        head = text[:PART_CHARS]
+    while len(text) > size:
+        head = text[:size]
         ends = [m.end() for m in re.finditer(r"[.!?](?=\s)", head)]
         cut = ends[-1] if ends else head.rfind(" ")
-        cut = cut if cut > 0 else PART_CHARS
+        cut = cut if cut > 0 else size
         parts.append(head[:cut].strip())
         text = text[cut:].strip()
     return parts + ([text] if text else [])
 
 
-def read_aloud(text, cwd, title, link=None):
-    """Read a whole text, part by part, under the lock (replies from other sessions wait).
-    The next part is fetched while the current one plays. Stop cancels the rest."""
+def play_parts(parts, cwd, link, started, extra=None):
+    """Play parts in order under the lock (other sessions' replies wait), making the next part
+    while the current one plays. Stop cancels the rest. `extra(i)` marks a read-aloud request.
+    Returns all the audio joined if every part had some and none was cancelled, else None."""
     import threading
-    started = time.time()
-    if link is None:
-        link = origin_link() or ""
-    parts = split_parts(text)
-    fetched = {}
+    fetched, played = {}, []
 
     def fetch(i):
-        fetched[i] = None if muted() else elevenlabs_audio(parts[i])
+        fetched[i] = None if muted() else voice_audio(parts[i])
 
     with open(LOCK, "a") as lock:
         lock_exclusive(lock)
@@ -710,23 +800,32 @@ def read_aloud(text, cwd, title, link=None):
             for i, part in enumerate(parts):
                 nxt.join()
                 if os.path.exists(MUTE) or stopped_since(started):
-                    return
+                    return None
                 if i + 1 < len(parts):
                     nxt = threading.Thread(target=fetch, args=(i + 1,), daemon=True)
                     nxt.start()
-                extra = {"kind": "request", "title": title, "part": i + 1, "parts": len(parts)}
+                more = extra(i) if extra else None
                 audio = fetched.pop(i)
+                played.append(audio)
                 if not audio:
-                    mark_origin(cwd, True, link=link, extra=extra)
+                    mark_origin(cwd, True, link=link, extra=more)
                     run_player(say_cmd(), part)
                 else:
                     with temp_audio(audio) as path:
-                        play_clip(path, cwd, link, extra)
-                # Checked here too, so a Stop doesn't wait for the next part's download.
+                        play_clip(path, cwd, link, more)
+                # Checked here too, so a Stop doesn't wait for the next part to be made.
                 if stopped_since(started):
-                    return
+                    return None
         finally:
             mark_origin(cwd, False, link=link)
+    return b"".join(played) if all(played) else None
+
+
+def read_aloud(text, cwd, title, link=None):
+    """Read a whole text, part by part. Stop cancels the rest."""
+    parts = split_parts(text, part_chars())
+    play_parts(parts, cwd, origin_link() or "" if link is None else link, time.time(),
+               lambda i: {"kind": "request", "title": title, "part": i + 1, "parts": len(parts)})
 
 
 def replay():
@@ -740,7 +839,7 @@ def replay():
         return
     if last.get("voice") != voice_id():
         # The voice changed since: speak it again in the new voice, and keep that as the last reply.
-        save_last(last["text"], last["cwd"], elevenlabs_audio(last["text"]), last.get("link"))
+        save_last(last["text"], last["cwd"], voice_audio(last["text"]), last.get("link"))
     mp3 = os.path.join(LAST_DIR, "last.mp3")
     play(last["text"], last["cwd"], mp3 if os.path.exists(mp3) else None, started, last.get("link"))
 
@@ -770,6 +869,9 @@ def preview_line(voice):
     info = voice_info(voice)
     name = info.get("name", "a custom voice")
     greeting = info.get("greeting", "") + " " if info.get("greeting") else ""
+    if is_local(voice):
+        return (f"{greeting}Hi, this is how your replies will sound. I'm {name}, a voice that runs "
+                "right here on your Mac. I work offline, and I cost nothing.")
     return (f"{greeting}Hi, this is how your replies will sound. I'm {name}, an ElevenLabs voice. "
             "I run on their Flash model, the fastest one they make, "
             "at half the price per character of their standard voices.")
@@ -789,9 +891,10 @@ def preview():
     digest = hashlib.sha1(line.encode()).hexdigest()[:8]
     cache = os.path.join(HOME, "tts-cache", f"preview-{voice}-{digest}.mp3")
     if not os.path.exists(cache):
-        audio = elevenlabs_audio(line)
+        audio = voice_audio(line)
         if not audio:
-            return run_player(say_cmd(), "Couldn't reach ElevenLabs.")
+            return run_player(say_cmd(), "Couldn't start the local voice." if is_local(voice)
+                              else "Couldn't reach ElevenLabs.")
         os.makedirs(os.path.dirname(cache), exist_ok=True)
         with open(cache, "wb") as f:
             f.write(audio)
