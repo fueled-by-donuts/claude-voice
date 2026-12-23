@@ -67,6 +67,23 @@ Optional. Without one, the offline voice is used. The key needs only the Text to
 | Windows | `cmdkey /generic:elevenlabs /user:elevenlabs /pass:YOUR_KEY` |
 | Linux | `secret-tool store --label=ElevenLabs service elevenlabs` |
 
+## Local voice (Apple Silicon, experimental)
+
+A voice whose id starts with `local:` is made by a text-to-speech model running on your Mac: no key, no credits, no network. The hook starts `hook/local-voice-server.py` on the first reply, keeps the model loaded, and the server exits after 30 idle minutes. Long replies are spoken in parts of about 300 characters, the next made while one plays.
+
+1. Make a Python with the model runtime: `uv venv -p python3.12 ~/.local/share/claude-voice/venv && VIRTUAL_ENV=~/.local/share/claude-voice/venv uv pip install mlx-audio lameenc`. Use an arm64 Python; MLX has no Intel build.
+2. Put a [Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS) model in MLX format somewhere, for example `~/.local/share/claude-voice/models/myvoice`, and describe it in `~/.claude/tts-local.json`:
+
+   ```json
+   {"python": "~/.local/share/claude-voice/venv/bin/python", "port": 47621, "idle_s": 1800,
+    "voices": {"local:myvoice": {"model": "~/.local/share/claude-voice/models/myvoice", "speaker": "myvoice", "language": "auto"}}}
+   ```
+
+   A fine-tuned (custom voice) model takes `speaker`. A base model clones from a clip instead: give `ref_audio` (a 10 to 15 second WAV) and `ref_text` (its exact words).
+3. Add `{"id": "local:myvoice", "name": "My voice (on this Mac)", "kind": "Offline"}` to your `~/.claude/tts-voices.json` and pick it in the voice menu.
+
+On an M2 Max a 1.7B model makes speech in about 0.4 times its length. If the server can't start or fails, the reply falls back to the offline voice; its log is `~/.claude/tts-local.log`.
+
 ## Use
 
 | | |

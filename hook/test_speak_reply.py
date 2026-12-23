@@ -817,5 +817,74 @@ class LinuxLevels(Base):
         self.play_to_the_end("ffplay", env={"SDL_AUDIODRIVER": "dummy"})
 
 
+class LocalVoice(Base):
+    """A voice id starting with "local:" is spoken by the voice server on this machine.
+    A fake server on a real local port stands in for the model."""
+
+    def setUp(self):
+        super().setUp()
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        test, self.requests = self, []
+
+        class Fake(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200); self.end_headers(); self.wfile.write(b"{}")
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                test.requests.append(body)
+                self.send_response(200); self.end_headers(); self.wfile.write(b"mp3:" + body["text"].encode())
+
+            def log_message(self, *a):
+                pass
+        self.server = HTTPServer(("127.0.0.1", 0), Fake)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        hook.LOCAL_CONFIG = os.path.join(self.dir, "tts-local.json")
+        with open(hook.LOCAL_CONFIG, "w") as f:
+            json.dump({"port": self.server.server_address[1], "python": "/nonexistent/python"}, f)
+        open(hook.VOICE_FILE, "w").write("local:myvoice")
+        hook.player_cmd = lambda path: [sys.executable, "-c", "import time; time.sleep(0.05)"]
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def test_a_short_reply_is_made_by_the_server_not_elevenlabs(self):
+        hook.speak("Done. Tests pass.", "/p")
+        self.assertEqual(self.requests, [{"voice": "local:myvoice", "text": "Done. Tests pass."}])
+        self.assertEqual(self.fetches, [], "asked ElevenLabs for a local voice")
+        self.assertEqual(self.played, [None], "fell back to the system voice")
+
+    def test_a_long_reply_is_spoken_in_parts_and_kept_whole_for_replay(self):
+        text = " ".join(f"Sentence {i} explains one more thing about the change." for i in range(30))
+        hook.speak(text, "/p")
+        parts = [r["text"] for r in self.requests]
+        self.assertGreater(len(parts), 1)
+        self.assertTrue(all(len(t) <= hook.LOCAL_PART_CHARS for t in parts))
+        self.assertEqual(" ".join(parts), text)
+        self.assertEqual(open(os.path.join(hook.LAST_DIR, "last.mp3"), "rb").read(),
+                         b"".join(b"mp3:" + t.encode() for t in parts))
+
+    def test_muted_makes_no_request(self):
+        open(hook.MUTE, "w").close()
+        self.assertIsNone(hook.voice_audio("hello"))
+        self.assertEqual(self.requests, [])
+
+    def test_no_server_and_no_python_falls_back_to_the_system_voice(self):
+        self.server.shutdown()
+        self.server.server_close()
+        hook.speak("hello", "/p")
+        self.assertEqual(self.played, ["hello"])
+
+    def test_not_set_up_falls_back_to_the_system_voice(self):
+        os.remove(hook.LOCAL_CONFIG)
+        hook.speak("hello", "/p")
+        self.assertEqual(self.played, ["hello"])
+        self.assertEqual(self.requests, [])
+
+    def test_preview_says_it_runs_on_this_machine(self):
+        self.assertIn("runs right here", hook.preview_line("local:myvoice"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
