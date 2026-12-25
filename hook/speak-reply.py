@@ -760,6 +760,40 @@ def speak(text, cwd, started=None, link=None):
         play(text, cwd, path, started, link)
 
 
+FINAL_WAIT = 10  # seconds to wait for Claude Code to record how the stop ended; other hooks may take that long
+
+
+def is_final(transcript, offset):
+    """False when another Stop hook sent Claude back to work: a newer reply follows and is spoken instead.
+    When all Stop hooks are done, Claude Code adds a stop_hook_summary line to the transcript, usually within
+    a second. This waits for the first one after `offset`, the file's size while this hook ran. If none comes,
+    the reply counts as final."""
+    end, rest = time.time() + FINAL_WAIT, b""
+    try:
+        with open(transcript, "rb") as f:
+            f.seek(offset)
+            while time.time() < end:
+                *lines, rest = (rest + f.read()).split(b"\n")
+                for line in lines:
+                    if b'"stop_hook_summary"' not in line:
+                        continue
+                    try:
+                        stop = json.loads(line)
+                    except ValueError:
+                        continue
+                    if stop.get("subtype") != "stop_hook_summary":  # text that only mentions it
+                        continue
+                    # hookErrors holds blocks and hooks that crashed; failedHookErrorIndexes says which crashed
+                    failed = stop.get("failedHookErrorIndexes")
+                    blocked = failed is not None and len(stop.get("hookErrors") or []) > len(failed)
+                    sent_back = blocked or bool(stop.get("hookAdditionalContext"))
+                    return bool(stop.get("preventedContinuation")) or not sent_back
+                time.sleep(0.05)
+    except OSError:
+        pass
+    return True
+
+
 def note_muted(cwd, extra=None, link=None):
     """Muted: nothing is fetched or played, but the island still shows what would have played,
     shaking once, so the user sees that Claude Voice is running and only muted."""
@@ -932,7 +966,10 @@ def main():
         worker.stdin.close()
         return
     if sys.argv[1:2] == ["--worker"]:
-        return speak(sys.stdin.read(), sys.argv[2] if len(sys.argv) > 2 else "",
+        text, started = sys.stdin.read(), time.time()
+        if len(sys.argv) > 5 and not is_final(sys.argv[4], int(sys.argv[5])):
+            return
+        return speak(text, sys.argv[2] if len(sys.argv) > 2 else "", started,
                      link=sys.argv[3] if len(sys.argv) > 3 else None)
     payload = json.load(sys.stdin)
     text = clean(payload.get("last_assistant_message") or "")
@@ -943,8 +980,11 @@ def main():
     link = origin_link(payload.get("session_id")) or ""
     if os.path.exists(MUTE):
         return note_muted(payload.get("cwd") or os.getcwd(), link=link)
-    worker = spawn_detached(
-        [sys.executable, os.path.abspath(__file__), "--worker", payload.get("cwd") or os.getcwd(), link])
+    args = [sys.executable, os.path.abspath(__file__), "--worker", payload.get("cwd") or os.getcwd(), link]
+    transcript = payload.get("transcript_path")
+    if transcript and os.path.exists(transcript):
+        args += [transcript, str(os.path.getsize(transcript))]
+    worker = spawn_detached(args)
     worker.stdin.write(text.encode())
     worker.stdin.close()
 
