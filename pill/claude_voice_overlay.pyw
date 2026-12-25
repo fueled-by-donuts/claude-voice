@@ -10,7 +10,7 @@ Like the Mac app it talks to the hook only through files in ~/.claude (override 
   tts-voices.json      your voice list; if absent, hooks/tts-voices.json
   tts-cache/last.json  the last reply, which Replay plays again
   tts-origin.json      written by the hook: link, project, speaking, kind, title, part, parts, levels, mutedAttempt
-Behaviour: hidden while idle; open (source, voice, bars, Stop, Replay, Mute) while something plays;
+Behaviour: hidden while idle; open (source, voice, bars, Stop, Replay, volume, Mute) while something plays;
 a small badge for five minutes after it ends; click it to open the controls; a reply that arrives
 while muted shows a red "Muted" and shakes once. Right-click for Quit.
 """
@@ -40,6 +40,7 @@ PLAYERS = os.path.join(HOME, "tts-players")     # one file per playing player pr
 HOOK = os.path.join(HOME, "hooks", "speak-reply.py")
 VOICES = [os.path.join(HOME, "tts-voices.json"), os.path.join(HOME, "hooks", "tts-voices.json")]
 
+VOLUME_SECONDS = 2      # the volume slider gives the title its place back when left alone this long
 PEEK_SECONDS = 300      # how long the small badge stays after something finished
 FPS = 30
 KEY = "#010203"         # painted transparent on Windows, so the island's corners are round
@@ -301,6 +302,10 @@ class Island:
         self.canvas.bind("<Button-5>", lambda e: self.input(self.wheel, e, -1))  # X11 wheel down
         self.track = None      # (x0, x1, y0, y1) of the volume slider while the controls show
         self.dragging = False
+        self.volume_open = False
+        self.volume_used = 0.0  # when the slider was last touched
+        self.pointer = (-1, -1)
+        self.canvas.bind("<Motion>", lambda e: setattr(self, "pointer", (e.x, e.y)))
         self.canvas.bind("<Button-3>", self.menu)
         self.canvas.bind("<Button-2>", self.menu)
         self.hover = False
@@ -344,6 +349,11 @@ class Island:
                 self.left_at = self.left_at or now
                 if now - self.left_at > 2.5:
                     self.user_open, self.left_at = False, None
+        if self.volume_open:
+            if self.dragging or (self.hover and self.on_slider(*self.pointer)):
+                self.volume_used = now
+            if now - self.volume_used > VOLUME_SECONDS or not (st.speaking or self.user_open):
+                self.volume_open = False
         peek = self.ended_at is not None and now - self.ended_at < PEEK_SECONDS
         visible = st.speaking or peek or now < self.attempt_until or self.user_open
         return visible, st.speaking or self.user_open
@@ -368,6 +378,15 @@ class Island:
             if x0 <= event.x <= x1 and y0 <= event.y <= y1:
                 return action(event)
 
+    def toggle_volume(self):
+        self.volume_open, self.volume_used = not self.volume_open, time.time()
+
+    def on_slider(self, x, y):
+        if not self.track:
+            return False
+        x0, x1, y0, y1 = self.track
+        return x0 - self.S(8) <= x <= x1 + self.S(8) and y0 <= y <= y1
+
     def volume_from_x(self, x):
         x0, x1 = self.track[0], self.track[1]
         return 5 + 95 * min(1.0, max(0.0, (x - x0) / (x1 - x0)))
@@ -383,15 +402,14 @@ class Island:
     def release(self, _event):
         if self.dragging:
             self.dragging = False
+            self.volume_used = time.time()
             self.store.set_volume(self.store.volume, preview=True)
 
     def wheel(self, event, direction=0):
         """The wheel over the slider changes the volume in steps of 5."""
-        if not self.track:
+        if not self.on_slider(event.x, event.y):
             return
-        x0, x1, y0, y1 = self.track
-        if not (x0 - self.S(24) <= event.x <= x1 + self.S(8) and y0 <= event.y <= y1):
-            return
+        self.volume_used = time.time()
         step = direction or (1 if event.delta > 0 else -1)
         self.store.set_volume(self.store.volume + 5 * step)
 
@@ -457,35 +475,42 @@ class Island:
         self.canvas.create_oval(cx - r, cy - r, cx + r, cy + r, fill=color, outline=color)
         self.canvas.create_text(cx, cy, text=project[:1].upper(), fill="white", font=(FONT, max(8, int(r / self.scale * 0.9)), "bold"))
 
-    def speaker(self, x, cy, color):
-        """A speaker with one to three waves for the volume, or crossed out when muted."""
-        S, c, st = self.S, self.canvas, self.store
+    def speaker(self, cx, cy, color, crossed=False):
+        """A speaker with one to three waves for the volume, or crossed out for Mute."""
+        S, c = self.S, self.canvas
+        x = cx - S(8)
         c.create_polygon(x, cy - S(2.5), x + S(3), cy - S(2.5), x + S(7), cy - S(6), x + S(7), cy + S(6),
                          x + S(3), cy + S(2.5), x, cy + S(2.5), fill=color, outline=color)
-        if st.muted:
-            c.create_line(x + S(10), cy - S(4), x + S(17), cy + S(4), fill=RED, width=S(1.6))
-            c.create_line(x + S(10), cy + S(4), x + S(17), cy - S(4), fill=RED, width=S(1.6))
+        if crossed:
+            c.create_line(x + S(10), cy - S(3), x + S(16), cy + S(3), fill=color, width=S(1.6))
+            c.create_line(x + S(10), cy + S(3), x + S(16), cy - S(3), fill=color, width=S(1.6))
             return
-        waves = 1 if st.volume < 34 else 2 if st.volume < 67 else 3
+        waves = 1 if self.store.volume < 34 else 2 if self.store.volume < 67 else 3
         for i in range(waves):
             r = S(4 + 3.5 * i)
             c.create_arc(x + S(6) - r, cy - r, x + S(6) + r, cy + r, start=-45, extent=90,
                          style="arc", outline=color, width=S(1.5))
 
     def slider(self, x0, x1, cy):
+        """The volume, in the title's place."""
         S, c, st = self.S, self.canvas, self.store
-        self.speaker(x0 - S(22), cy, DIM if st.muted else FG)
-        frac = (st.volume - 5) / 95
-        kx = x0 + (x1 - x0) * frac
-        rounded(c, x0, cy - S(2), x1, cy + S(2), S(2), fill="#48484a", outline="#48484a")
-        fill = DIM if st.muted else ACCENT
-        rounded(c, x0, cy - S(2), max(x0 + S(4), kx), cy + S(2), S(2), fill=fill, outline=fill)
-        r = S(7 if self.dragging else 6)
-        c.create_oval(kx - r, cy - r, kx + r, cy + r, fill=FG, outline="#3a3a3c")
-        if self.dragging:
-            c.create_text(kx, cy - S(17), text=f"{st.volume}%", fill=FG, font=(FONT, 8))
+        kx = x0 + (x1 - x0) * (st.volume - 5) / 95
+        c.create_line(x0, cy, x1, cy, width=S(6), capstyle="round", fill="#48484a")
+        c.create_line(x0, cy, kx, cy, width=S(6), capstyle="round", fill=DIM if st.muted else ACCENT)
+        r = S(8)
+        c.create_oval(kx - r, cy - r, kx + r, cy + r, fill="white", outline="#3a3a3c")
+        c.create_text(x1 + S(46), cy, anchor="e", text=f"{st.volume}%", fill=DIM, font=(FONT, 9))
         self.track = (x0, x1, cy - S(14), cy + S(14))
-        self.hits.append((x0 - S(6), cy - S(14), x1 + S(6), cy + S(14), self.start_drag))
+        self.hits.append((x0 - S(8), cy - S(14), x1 + S(8), cy + S(14), self.start_drag))
+
+    def icon_button(self, x, cy, action, color, fill, crossed=False):
+        """A round speaker button: the volume, or Mute."""
+        S = self.S
+        x1 = x + S(30)
+        self.canvas.create_oval(x, cy - S(15), x1, cy + S(15), fill=fill, outline=fill)
+        self.speaker((x + x1) / 2, cy, color, crossed)
+        self.hits.append((x, cy - S(15), x1, cy + S(15), lambda e: action()))
+        return x1 + S(6)
 
     def button(self, x, cy, label, action, color=FG, w=54):
         S = self.S
@@ -499,10 +524,10 @@ class Island:
         """Bring the canvas up to date. Everything drawn below must be in `state`: while that is the
         same only the bars move, and with nothing playing nothing is touched."""
         S, st, c = self.S, self.store, self.canvas
-        heights = self.bar_heights(now, is_open and st.speaking)
+        heights = self.bar_heights(now, is_open and st.speaking and not self.volume_open)
         state = (is_open, st.project, st.kind, st.title, st.link, st.part, st.parts, st.muted, st.volume,
-                 st.voice_id, st.speaking, self.dragging)
-        W, H = (S(540), S(60)) if is_open else (S(112), S(36))
+                 st.voice_id, st.speaking, self.volume_open)
+        W, H = (S(454), S(60)) if is_open else (S(112), S(36))
         if (W, H) != self.size:
             self.size = (W, H)
             c.config(width=W, height=H)
@@ -529,7 +554,21 @@ class Island:
             self.hits.append((0, 0, W, H, self.toggle_open))
             return
         self.badge(H / 2, cy, H * 0.3)
-        left = H + S(4)
+        if self.volume_open:
+            self.slider(H + S(10), S(196), cy)
+        else:
+            self.titles(H + S(4), cy)
+            self.bars(heights, S(214), cy, accent)
+        x = S(258)
+        x = self.button(x, cy, "Stop", stop_playing, RED if st.speaking else DIM, 44)
+        x = self.button(x, cy, "Replay", st.replay, FG, 56)
+        x = self.icon_button(x, cy, self.toggle_volume, DIM if st.muted else FG, "#48484a" if self.volume_open else BTN)
+        self.icon_button(x, cy, lambda: st.set_muted(not st.muted), "white" if st.muted else FG,
+                         RED if st.muted else BTN, crossed=True)
+
+    def titles(self, left, cy):
+        """What is talking (a click opens its session) and the voice (a click lists them)."""
+        S, st, c = self.S, self.store, self.canvas
         first = st.title if st.kind == "request" and st.title else (st.project or "Claude")
         name = c.create_text(left, cy - S(10), anchor="w", text=first[:26], fill=FG, font=(FONT, 10, "bold"))
         if st.link:  # a click on the name opens the session it came from
@@ -541,13 +580,6 @@ class Island:
         t = c.create_text(left, cy + S(10), anchor="w", text=second, fill=DIM, font=(FONT, 9))
         bx0, by0, bx1, by1 = c.bbox(t)
         self.hits.append((bx0, by0, bx1, by1, self.pick_voice))
-        self.bars(heights, S(214), cy, accent)
-        self.slider(S(278), S(352), cy)
-        x = S(366)
-        x = self.button(x, cy, "Stop", stop_playing, RED if st.speaking else DIM, 44)
-        x = self.button(x, cy, "Replay", st.replay, FG, 56)
-        self.button(x, cy, "Unmute" if st.muted else "Mute", lambda: st.set_muted(not st.muted),
-                    RED if st.muted else FG, 56)
 
     # -- loop ----------------------------------------------------------------------------------
     def moving(self, now):
