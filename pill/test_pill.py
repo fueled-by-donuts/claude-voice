@@ -81,7 +81,7 @@ class Pill(unittest.TestCase):
     def test_it_opens_while_a_reply_plays_and_shows_the_session(self):
         self.frames()
         self.assertTrue(self.island.root.winfo_viewable())
-        self.assertEqual(self.island.size[0], self.island.S(540))
+        self.assertEqual(self.island.size[0], self.island.S(454))
         self.text_item("acme-shop")
 
     def test_a_click_on_the_session_name_opens_its_link(self):
@@ -120,6 +120,50 @@ class Pill(unittest.TestCase):
         x0, x1, y0, y1 = self.island.track
         return types.SimpleNamespace(x=x0 + (x1 - x0) * frac, y=(y0 + y1) / 2)
 
+    def press(self, action_index):
+        """Click a round button: -2 is the volume, -1 is Mute (the last two drawn)."""
+        x0, y0, x1, y1, _ = self.island.hits[action_index]
+        self.island.click(types.SimpleNamespace(x=(x0 + x1) / 2, y=(y0 + y1) / 2))
+        self.frames(2)
+
+    def test_the_volume_button_swaps_the_title_for_the_slider_and_back(self):
+        self.frames()
+        self.assertIsNone(self.island.track)
+        self.press(-2)
+        self.assertIsNotNone(self.island.track)
+        self.text_item("100%")
+        self.assertRaises(StopIteration, self.text_item, "acme-shop")
+        self.press(-2)
+        self.text_item("acme-shop")
+        self.press(-2)
+        self.island.volume_used -= pill.VOLUME_SECONDS + 1  # left alone
+        self.frames(2)
+        self.text_item("acme-shop")
+
+    def test_the_slider_stays_while_it_is_dragged_or_pointed_at(self):
+        self.addCleanup(lambda: os.path.exists(pill.VOLUME_FILE) and os.remove(pill.VOLUME_FILE))
+        self.frames()
+        self.press(-2)
+        self.island.click(self.at(0.5))
+        self.island.volume_used = 0
+        self.frames(2)
+        self.assertTrue(self.island.volume_open, "dragging")
+        self.island.dragging = False
+        at = self.at(0.5)
+        self.island.hover, self.island.pointer, self.island.volume_used = True, (at.x, at.y), 0
+        self.frames(2)
+        self.assertTrue(self.island.volume_open, "pointer on it")
+
+    def test_the_mute_button_mutes_and_unmutes(self):
+        self.origin({"speaking": False, "project": "acme-shop", "link": LINK, "kind": "reply"})
+        self.addCleanup(lambda: os.path.exists(pill.MUTE) and os.remove(pill.MUTE))
+        self.island.user_open = self.island.hover = True
+        self.frames()
+        self.press(-1)
+        self.assertTrue(os.path.exists(pill.MUTE))
+        self.press(-1)
+        self.assertFalse(os.path.exists(pill.MUTE))
+
     def test_dragging_the_slider_sets_the_volume_and_says_a_line_when_released(self):
         self.addCleanup(lambda: os.path.exists(os.path.join(CLAUDE, "tts-volume")) and os.remove(os.path.join(CLAUDE, "tts-volume")))
         hooks = []
@@ -129,6 +173,7 @@ class Pill(unittest.TestCase):
         self.origin({"speaking": False, "project": "acme-shop", "link": LINK, "kind": "reply"})
         self.island.user_open = True
         self.frames()
+        self.press(-2)
         self.island.click(self.at(1.0))
         self.island.drag(self.at(0.0))
         self.assertEqual(self.volume_file(), "5")
@@ -175,6 +220,7 @@ class Pill(unittest.TestCase):
     def test_the_wheel_over_the_slider_moves_it_in_steps_of_5(self):
         self.addCleanup(lambda: os.path.exists(os.path.join(CLAUDE, "tts-volume")) and os.remove(os.path.join(CLAUDE, "tts-volume")))
         self.frames()
+        self.press(-2)
         self.island.wheel(self.at(0.5), -1)
         self.assertEqual(self.volume_file(), "95")
         self.island.wheel(types.SimpleNamespace(x=0, y=0), -1)  # elsewhere on the island: ignored

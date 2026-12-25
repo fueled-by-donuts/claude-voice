@@ -142,6 +142,8 @@ figcaption { padding: 32px var(--gut) 56px; border-top: 2px solid var(--rule); }
 .btns { display: flex; gap: 6px; flex: none; }
 .btns span { background: #2c2c2e; border-radius: 13px; height: 26px; padding: 0 11px; display: grid; place-items: center; font-size: 12px; }
 .btns .red { color: #ff453a; }
+.btns .ico { width: 28px; height: 28px; border-radius: 50%; padding: 0; align-self: center; }
+.btns svg { width: 16px; height: 16px; --under: #2c2c2e; }
 
 /* ---------- Facts ---------- */
 .facts { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); margin: 0; border-top: 1px solid var(--hair); }

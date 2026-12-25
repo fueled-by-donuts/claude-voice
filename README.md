@@ -5,7 +5,7 @@ Hear Claude Code's replies out loud, and see which session is talking. macOS, Wi
 ![The notch island: a reply from a project called acme-shop opens it with voice bars; a click opens the controls; the voice menu lists the voices with Kate checked; right-clicking the badge shows the Voice animation menu with Bars checked and Swirl as the other choice; a read-aloud titled "Bedtime story" plays, marked "Requested by acme-shop"; a reply that arrives while muted shows a red muted icon and shakes.](docs/demo.avif)
 
 - **Spoken replies:** each final reply is read aloud with ElevenLabs, or the system's offline voice without a key. Code blocks and tables are skipped, links and paths shortened, and long replies are cut at 600 characters.
-- **Island or pill:** on a MacBook the island grows out of the notch. Elsewhere a small pill sits at the top of the screen. Both have Stop, Replay, a voice picker, and a volume slider with Mute.
+- **Island or pill:** on a MacBook the island grows out of the notch. Elsewhere a small pill sits at the top of the screen. Both have Stop, Replay, a voice picker, and buttons for volume and Mute.
 - **Jump to the session:** click the session's name to open it in T3 Code or the Claude desktop app.
 - **Read-aloud:** ask Claude to "read me that doc" or "tell me a story", and it is read in full.
 
@@ -89,7 +89,7 @@ On an M2 Max a 1.7B model makes speech in about 0.4 times its length. If the ser
 | | |
 |---|---|
 | Mute / unmute | Mute button, or `touch ~/.claude/tts-off` / `rm ~/.claude/tts-off` |
-| Volume (Claude Voice only, 5 to 100) | Volume slider, or `echo 60 > ~/.claude/tts-volume` |
+| Volume (Claude Voice only, 5 to 100) | Volume button, or `echo 60 > ~/.claude/tts-volume` |
 | Stop (and cancel queued replies) | Stop button, or `speak-reply.py --stop` |
 | Play the last reply again | Replay button, or `speak-reply.py --replay` |
 | Hear the chosen voice | Pick it in the voice menu, or `speak-reply.py --preview` |

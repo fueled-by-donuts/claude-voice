@@ -64,8 +64,8 @@ final class Store: ObservableObject {
     @Published var parts = 0
     /// Percent, 5 to 100.
     @Published var volume = 100.0
-    /// The island's volume popover is showing: the island stays open under it.
-    @Published var volumeOpen = false
+    /// The volume slider is being dragged: the island stays open, even with the pointer off it.
+    @Published var volumeHeld = false
     var isRequest: Bool { kind == "request" }
     /// When the hook last skipped something because replies are muted (unix time, 0 = never).
     var mutedAttempt = 0.0
@@ -172,9 +172,11 @@ final class Store: ObservableObject {
         if !speaking && !muted { preview() }
     }
 
+    /// The menu bar icon, which shows both.
+    var statusSymbol: String { muted ? "speaker.slash.fill" : volumeSymbol }
+
     var volumeSymbol: String {
-        muted ? "speaker.slash.fill"
-            : volume < 34 ? "speaker.wave.1.fill" : volume < 67 ? "speaker.wave.2.fill" : "speaker.wave.3.fill"
+        volume < 34 ? "speaker.wave.1.fill" : volume < 67 ? "speaker.wave.2.fill" : "speaker.wave.3.fill"
     }
 
     var hookProcess: Process?
@@ -414,6 +416,7 @@ struct IconButton: View {
     let symbol: String
     let help: String
     var tint: Color = .primary
+    var fill: Color?  // a button that is on keeps this behind it
     let action: () -> Void
     @State private var hover = false
 
@@ -423,7 +426,7 @@ struct IconButton: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(tint)
                 .frame(width: 28, height: 28)
-                .background(Circle().fill(.primary.opacity(hover ? 0.1 : 0)))
+                .background(Circle().fill(fill ?? .primary.opacity(hover ? 0.1 : 0)))
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -459,12 +462,13 @@ struct Panel: View {
     }
 }
 
-/// Session title, voice picker, stop or replay, mute. Shared by the pill and the notch.
+/// Session title, voice picker, stop or replay, volume, mute. Shared by the pill and the notch.
 struct ControlsRow: View {
     @ObservedObject var store: Store
     var barsAfterTitle = false  // the island shows its voice animation between the title and the buttons
     @State private var hoverTitle = false
-    @State private var showVolume = false  // each copy (pill, island) has its own popover
+    @State private var showVolume = false  // the slider is in the title's place; each copy (pill, island) has its own
+    @Environment(\.animateVoice) private var visible
 
     var heading: String {
         store.isRequest ? (store.title ?? "Read aloud") : (store.project ?? "No reply yet")
@@ -480,30 +484,14 @@ struct ControlsRow: View {
 
     var body: some View {
         HStack(spacing: 2) {
-            Button(action: store.goToOrigin) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(heading)
-                        .font(.system(size: 12, weight: .semibold))
-                        .lineLimit(1)
-                    Text(subheading)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+            if showVolume {
+                VolumeTrack(store: store) { showVolume = false }
+            } else {
+                titleButton
+                if barsAfterTitle {
+                    VoiceVisual(store: store, large: true)
+                        .padding(.horizontal, 4)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(.primary.opacity(hoverTitle && store.link != nil ? 0.08 : 0)))
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(store.link == nil)
-            .onHover { hoverTitle = $0 }
-            .help("Go to this session")
-
-            if barsAfterTitle {
-                VoiceVisual(store: store, large: true)
-                    .padding(.horizontal, 4)
             }
 
             Menu {
@@ -532,46 +520,94 @@ struct ControlsRow: View {
                     .transition(.scale.combined(with: .opacity))
             }
 
-            IconButton(symbol: store.volumeSymbol, help: "Volume",
-                       tint: store.muted ? .red : .primary) { showVolume.toggle() }
-                .popover(isPresented: $showVolume, arrowEdge: .bottom) { VolumePopover(store: store) }
-                .onChange(of: showVolume) { _, open in if barsAfterTitle { store.volumeOpen = open } }
+            IconButton(symbol: store.volumeSymbol, help: "Volume", tint: store.muted ? .secondary : .primary,
+                       fill: showVolume ? .primary.opacity(0.16) : nil) { showVolume.toggle() }
+            IconButton(symbol: "speaker.slash.fill", help: store.muted ? "Unmute replies" : "Mute replies",
+                       tint: store.muted ? .white : .primary,
+                       fill: store.muted ? .red : nil) { store.setMuted(!store.muted) }
         }
+        .animation(.easeOut(duration: 0.15), value: showVolume)
+        .onChange(of: visible) { _, now in if !now { showVolume = false } }  // folded: open on the title next time
+    }
+
+    private var titleButton: some View {
+        Button(action: store.goToOrigin) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(heading)
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1)
+                Text(subheading)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(.primary.opacity(hoverTitle && store.link != nil ? 0.08 : 0)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(store.link == nil)
+        .onHover { hoverTitle = $0 }
+        .help("Go to this session")
     }
 }
 
-/// Volume slider and mute, under the speaker button.
-struct VolumePopover: View {
+/// The volume slider, shown in the row in place of the title. Closes itself once left alone.
+struct VolumeTrack: View {
     @ObservedObject var store: Store
+    let close: () -> Void
+    @State private var hover = false
+    private let knob: CGFloat = 16
+
+    /// Any change here is the slider being used, and restarts the wait before it closes.
+    private struct Use: Equatable { var volume: Double, held: Bool, hover: Bool }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Image(systemName: "speaker.fill")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                Slider(value: Binding(get: { store.volume }, set: store.setVolume), in: 5...100) { editing in
-                    if !editing { store.volumeSettled() }
+        HStack(spacing: 10) {
+            GeometryReader { g in
+                let room = max(1, g.size.width - knob)
+                let x = room * (store.volume - 5) / 95
+                ZStack(alignment: .leading) {
+                    Capsule().fill(.primary.opacity(0.16)).frame(height: 6)
+                    Capsule().fill(store.muted ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color.accentColor))
+                        .frame(width: x + knob / 2, height: 6)
+                    Circle().fill(.white).frame(width: knob, height: knob)
+                        .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
+                        .offset(x: x)
                 }
-                .controlSize(.small)
-                .frame(width: 150)
-                Image(systemName: "speaker.wave.3.fill")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                Text("\(Int(store.volume))%")
-                    .font(.system(size: 11).monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .frame(width: 34, alignment: .trailing)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 0)
+                    .onChanged { d in
+                        if !store.volumeHeld { store.volumeHeld = true }
+                        store.setVolume(5 + 95 * (d.location.x - knob / 2) / room)
+                    }
+                    .onEnded { _ in
+                        store.volumeHeld = false
+                        store.volumeSettled()
+                    })
             }
-            .opacity(store.muted ? 0.45 : 1)
-            Divider()
-            Toggle("Mute replies", isOn: Binding(get: { store.muted }, set: store.setMuted))
-                .toggleStyle(.switch)
-                .controlSize(.mini)
-                .font(.system(size: 12))
+            Text("\(Int(store.volume))%")
+                .font(.system(size: 11, weight: .medium).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .fixedSize()
+                .frame(width: 34, alignment: .trailing)
         }
-        .padding(12)
-        .frame(width: 254)
+        .padding(.leading, 8)
+        .padding(.trailing, 6)
+        .frame(height: 39)  // as tall as the title
+        .onHover { hover = $0 }
+        .onDisappear { store.volumeHeld = false }
+        .task(id: Use(volume: store.volume, held: store.volumeHeld, hover: hover)) {
+            if store.volumeHeld || hover { return }
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { close() }
+        }
+        .accessibilityRepresentation {
+            Slider(value: Binding(get: { store.volume }, set: store.setVolume), in: 5...100) { Text("Volume") }
+        }
     }
 }
 
@@ -776,7 +812,7 @@ final class NotchPanel: NSPanel {
 
 final class FloatingPanel: NSPanel {
     init(store: Store) {
-        super.init(contentRect: NSRect(x: 0, y: 0, width: 310, height: 64),
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 320, height: 73),
                    styleMask: [.borderless, .nonactivatingPanel],
                    backing: .buffered, defer: false)
         isFloatingPanel = true
@@ -786,10 +822,16 @@ final class FloatingPanel: NSPanel {
         isOpaque = false
         hasShadow = true
         hidesOnDeactivate = false
-        let host = NSHostingView(rootView: Panel(store: store))
-        host.sizingOptions = [.preferredContentSize]
+        let host = FirstClickHostingView(rootView: Panel(store: store))
+        host.sizingOptions = [.intrinsicContentSize]
         contentView = host
-        if !setFrameUsingName("ClaudeVoicePanel"), let screen = NSScreen.main {
+        // The window must be as big as the pill: in a smaller one its buttons miss clicks. A frame
+        // saved by an older version is smaller, so only its place is kept.
+        let size = host.fittingSize
+        setContentSize(size)
+        if setFrameUsingName("ClaudeVoicePanel") {
+            setContentSize(size)
+        } else if let screen = NSScreen.main {
             let f = screen.visibleFrame
             setFrameOrigin(NSPoint(x: f.maxX - frame.width - 16, y: f.maxY - frame.height - 16))
         }
@@ -963,7 +1005,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !store.speaking && wasSpeaking {
             readyUntil = Date().addingTimeInterval(readyFor)
             let pointerOn = notchPanel.frame.contains(NSEvent.mouseLocation) && Date().timeIntervalSince(lastInside) < 0.4
-            if !pointerOn && !menuOpen && !store.volumeOpen { setOpen(false, haptic: false) }
+            if !pointerOn && !menuOpen && !store.volumeHeld { setOpen(false, haptic: false) }
         }
         wasSpeaking = store.speaking
         let ready = !store.speaking && Date() < readyUntil
@@ -984,13 +1026,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if hover { playHaptic() }
         }
         // Open: folds back once nothing plays and the pointer has left (and no menu is showing).
-        if notch.expanded && !peek && !menuOpen && !store.volumeOpen && Date().timeIntervalSince(lastInside) > 0.4 {
+        if notch.expanded && !peek && !menuOpen && !store.volumeHeld && Date().timeIntervalSince(lastInside) > 0.4 {
             setOpen(false, haptic: false)
         }
         // The window takes clicks only with the pointer on the island itself; everywhere else,
         // including the clear margin around it, clicks go to the windows underneath (and a click
         // there folds the open island via the global monitor, unless something is playing).
-        let takeClicks = inside && (peek || notch.expanded)
+        let takeClicks = store.volumeHeld || (inside && (peek || notch.expanded))
         if notchPanel.ignoresMouseEvents == takeClicks { notchPanel.ignoresMouseEvents = !takeClicks }
     }
 
@@ -1008,7 +1050,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private var shownSymbol = ""
     func refreshIcon() {
-        let symbol = store.volumeSymbol
+        let symbol = store.statusSymbol
         if symbol == shownSymbol { return }  // setting the image redraws the menu bar even when it is the same
         shownSymbol = symbol
         let image = NSImage(systemSymbolName: symbol, accessibilityDescription: store.muted ? "Replies muted" : "Replies spoken")
