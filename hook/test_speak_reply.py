@@ -192,7 +192,58 @@ class ReplayButton(Base):
 
     def test_replay_with_nothing_saved_does_nothing(self):
         hook.replay()
+        hook.replay("no-such-reply")
         self.assertEqual(self.played, [])
+
+
+class History(Base):
+    def setUp(self):
+        super().setUp()
+        hook.player_cmd = lambda path: [sys.executable, "-c", ""]
+        hook.elevenlabs_audio = lambda text: self.fetches.append(text) or text.encode()
+
+    def names(self):
+        folder = os.path.join(hook.LAST_DIR, "history")
+        return sorted(n[:-5] for n in os.listdir(folder) if n.endswith(".json"))
+
+    def entry(self, name):
+        with open(hook.history_base(name) + ".json", encoding="utf-8") as f:
+            return json.load(f)
+
+    def test_the_last_20_replies_are_kept_with_their_audio(self):
+        for i in range(23):
+            hook.save_last(f"reply {i}", "/p/acme-shop", b"audio", "")
+        names = self.names()
+        self.assertEqual([self.entry(n)["text"] for n in names], [f"reply {i}" for i in range(3, 23)])
+        self.assertEqual(self.entry(names[0])["project"], "acme-shop")
+        self.assertEqual(sorted(os.listdir(os.path.join(hook.LAST_DIR, "history"))),
+                         sorted(n + ext for n in names for ext in (".json", ".mp3")))
+
+    def test_an_older_reply_plays_again_without_fetching_and_stays_in_its_place(self):
+        hook.speak("first", "/p")
+        hook.speak("second", "/p")
+        self.fetches.clear()
+        opened = []
+        hook.player_cmd = lambda path: opened.append(open(path, "rb").read()) or [sys.executable, "-c", ""]
+        before = self.names()
+        hook.replay(before[0])
+        self.assertEqual(opened, [b"first"])
+        self.assertEqual(self.fetches, [])
+        self.assertEqual(self.names(), before)
+        with open(os.path.join(hook.LAST_DIR, "last.json")) as f:
+            self.assertEqual(json.load(f)["text"], "second", "Replay should still play the last reply")
+
+    def test_a_reply_without_audio_is_made_when_it_is_picked(self):
+        hook.save_last("stopped early", "/p", None, "")
+        name = self.names()[0]
+        hook.replay(name)
+        hook.replay(name)
+        self.assertEqual(self.fetches, ["stopped early"], "made once, then kept")
+
+    def test_muted_replies_are_not_kept(self):
+        open(hook.MUTE, "w").close()
+        hook.speak("hello", "/p")
+        self.assertFalse(os.path.exists(os.path.join(hook.LAST_DIR, "history")))
 
 
 class Muted(Base):
@@ -942,6 +993,8 @@ class LocalVoice(Base):
         self.assertGreater(len(parts), 1)
         self.assertTrue(all(len(t) <= hook.LOCAL_PART_CHARS for t in parts))
         self.assertEqual(" ".join(parts), text)
+        self.assertEqual(len([n for n in os.listdir(os.path.join(hook.LAST_DIR, "history")) if n.endswith(".json")]), 1,
+                         "listed twice in the history")
         self.assertEqual(open(os.path.join(hook.LAST_DIR, "last.mp3"), "rb").read(),
                          b"".join(b"mp3:" + t.encode() for t in parts))
 

@@ -81,7 +81,7 @@ class Pill(unittest.TestCase):
     def test_it_opens_while_a_reply_plays_and_shows_the_session(self):
         self.frames()
         self.assertTrue(self.island.root.winfo_viewable())
-        self.assertEqual(self.island.size[0], self.island.S(454))
+        self.assertEqual(self.island.size[0], self.island.S(490))
         self.text_item("acme-shop")
 
     def test_a_click_on_the_session_name_opens_its_link(self):
@@ -108,6 +108,26 @@ class Pill(unittest.TestCase):
         self.island.seen_attempt = 0
         self.frames()
         self.text_item("Muted")
+
+    def test_the_history_lists_replies_newest_first_and_plays_the_one_picked(self):
+        os.makedirs(pill.HISTORY, exist_ok=True)
+        for name, text in (("001-1", "older " + "word " * 40), ("002-1", "newer")):
+            path = os.path.join(pill.HISTORY, name + ".json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump({"text": text, "project": "acme-shop", "at": time.time()}, f)
+            self.addCleanup(os.remove, path)
+        menus, ran = [], []
+        self.island.popup = lambda menu, event: menus.append(menu)
+        self.addCleanup(setattr, pill, "run_hook", pill.run_hook)
+        pill.run_hook = lambda *flags: ran.append(flags)
+        self.frames()
+        self.press(-3)  # the clock, left of the volume
+        labels = [menus[0].entrycget(i, "label") for i in range(menus[0].index("end") + 1)]
+        self.assertEqual(len(labels), 2)
+        self.assertTrue(labels[0].endswith("acme-shop · newer"), labels[0])
+        self.assertTrue(labels[1].endswith("…"), labels[1])
+        menus[0].invoke(1)
+        self.assertEqual(ran, [("--replay", "001-1")])
 
     def volume_file(self):
         try:

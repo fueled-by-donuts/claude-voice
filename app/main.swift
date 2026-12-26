@@ -5,6 +5,7 @@
 //   tts-volume       Claude Voice's own volume in percent, 5 to 100 (absent = 100); the hook follows it live
 //   tts-voices.json        your voice list, shared with the hook; if absent, hooks/tts-voices.json (the default)
 //   tts-cache/last.json    the last reply, which Replay plays again (speak-reply.py --replay)
+//   tts-cache/history/     the last 20 replies, one <id>.json each (speak-reply.py --replay <id>)
 //   tts-origin.json  written by the hook: {"link": "t3code://…", "project": "…", "speaking": bool,
 //                    "levels": [0..1], "levelHz": 30, "started": unix time}  (levels only for ElevenLabs audio)
 // Build and install: app/build.sh (or ./install.sh at the repo root). The .dmg: app/build-dmg.sh
@@ -18,6 +19,46 @@ let volumeFile = home + "/tts-volume"
 let originFile = home + "/tts-origin.json"
 
 let lastFile = home + "/tts-cache/last.json"
+let historyDir = home + "/tts-cache/history"
+
+/// One reply in the history, newest first in the menus.
+struct PastReply: Identifiable {
+    let id: String
+    let project: String
+    let text: String
+    let at: Date
+
+    private static let time: DateFormatter = {
+        let f = DateFormatter()
+        f.dateStyle = .none
+        f.timeStyle = .short
+        return f
+    }()
+    private static let day: DateFormatter = {
+        let f = DateFormatter()
+        f.dateStyle = .short
+        f.timeStyle = .short
+        f.doesRelativeDateFormatting = true  // "Yesterday, 10:42"
+        return f
+    }()
+
+    var label: String {
+        let when = (Calendar.current.isDateInToday(at) ? Self.time : Self.day).string(from: at)
+        let line = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return "\(when) · \(project) · " + (line.count > 60 ? line.prefix(59).trimmingCharacters(in: .whitespaces) + "…" : line)
+    }
+
+    static func load() -> [PastReply] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: historyDir)) ?? []
+        return names.filter { $0.hasSuffix(".json") }.sorted(by: >).compactMap { name in
+            guard let data = FileManager.default.contents(atPath: historyDir + "/" + name),
+                  let info = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let text = info["text"] as? String, let at = info["at"] as? Double else { return nil }
+            return PastReply(id: String(name.dropLast(5)), project: info["project"] as? String ?? "?",
+                             text: text, at: Date(timeIntervalSince1970: at))
+        }
+    }
+}
 
 struct Voice: Identifiable, Hashable, Decodable {
     let id: String
@@ -57,6 +98,7 @@ final class Store: ObservableObject {
     @Published var link: URL?
     @Published var speaking = false
     @Published var hasLast = false
+    @Published var history: [PastReply] = []
     /// "reply" (a session's reply) or "request" (text an agent sent to be read in full).
     @Published var kind = "reply"
     @Published var title: String?
@@ -98,7 +140,7 @@ final class Store: ObservableObject {
         return true
     }
 
-    /// Cheap when nothing changed: five stat calls. The origin file holds up to 160 s of levels.
+    /// Cheap when nothing changed: six stat calls. The origin file holds up to 160 s of levels.
     func reload() {
         let m = FileManager.default.fileExists(atPath: muteFile)
         if m != muted { muted = m }
@@ -117,6 +159,7 @@ final class Store: ObservableObject {
         if changed(originFile) { readOrigin() }
         let h = FileManager.default.fileExists(atPath: lastFile)
         if h != hasLast { hasLast = h }
+        if changed(historyDir) { history = PastReply.load() }  // a folder changes when a file in it is added or replaced
         let s = originSpeaking && !muted
         if s != speaking { speaking = s }
     }
@@ -182,13 +225,13 @@ final class Store: ObservableObject {
     var hookProcess: Process?
 
     /// Runs speak-reply.py with a mode flag, replacing whatever it was already playing for us.
-    func runHook(_ flag: String) {
+    func runHook(_ flags: String...) {
         hookQueue.async { [self] in
             hookProcess?.terminate()
             runStop()
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-            p.arguments = [home + "/hooks/speak-reply.py", flag]
+            p.arguments = [home + "/hooks/speak-reply.py"] + flags
             try? p.run()
             hookProcess = p
         }
@@ -196,6 +239,7 @@ final class Store: ObservableObject {
 
     func preview() { runHook("--preview") }
     func replay() { runHook("--replay") }
+    func replay(_ past: PastReply) { runHook("--replay", past.id) }
 
     /// Hook commands run here, one at a time and in order, never on the main thread.
     private let hookQueue = DispatchQueue(label: "claude-voice.hook", qos: .userInitiated)
@@ -451,7 +495,7 @@ struct Panel: View {
         .padding(.leading, 0)
         .padding(.trailing, 10)
         .padding(.vertical, 7)
-        .frame(width: 300)
+        .frame(width: 330)
         .background(DragArea())
         // Right-click: the menu bar icon is hidden on some screens, so settings live here too.
         .contextMenu { SettingsMenu() }
@@ -462,7 +506,7 @@ struct Panel: View {
     }
 }
 
-/// Session title, voice picker, stop or replay, volume, mute. Shared by the pill and the notch.
+/// Session title, voice picker, history, stop or replay, volume, mute. Shared by the pill and the notch.
 struct ControlsRow: View {
     @ObservedObject var store: Store
     var barsAfterTitle = false  // the island shows its voice animation between the title and the buttons
@@ -511,6 +555,23 @@ struct ControlsRow: View {
             .menuIndicator(.hidden)
             .fixedSize()
             .help("Voice")
+
+            if !store.history.isEmpty && !store.muted {
+                Menu {
+                    ForEach(store.history) { past in
+                        Button(past.label) { store.replay(past) }
+                    }
+                } label: {
+                    Image(systemName: "clock")
+                        .font(.system(size: 13, weight: .semibold))
+                        .frame(width: 28, height: 28)
+                        .contentShape(Circle())
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Play an earlier reply")
+            }
 
             if store.speaking {
                 IconButton(symbol: "stop.fill", help: "Stop this reply", action: store.stop)
@@ -644,7 +705,7 @@ final class NotchState: ObservableObject {
     @Published var shakes: CGFloat = 0
     let wing: CGFloat = 38            // width beside the notch for the badge and the bars
     let flare: CGFloat = 8            // top corners curve outward into the menu bar by this much
-    var openSize: CGSize { CGSize(width: max(geo.width + 2 * wing, 420), height: geo.height + 66) }
+    var openSize: CGSize { CGSize(width: max(geo.width + 2 * wing, 450), height: geo.height + 66) }
     /// The window: the open island, its flares, and room for the spring to overshoot.
     var maxSize: CGSize { CGSize(width: openSize.width + 2 * flare + 40, height: openSize.height + 16) }
 
@@ -836,6 +897,11 @@ final class FloatingPanel: NSPanel {
             setFrameOrigin(NSPoint(x: f.maxX - frame.width - 16, y: f.maxY - frame.height - 16))
         }
         setFrameAutosaveName("ClaudeVoicePanel")
+        // Last, because naming the frame moves the window to the saved place again. The pill may be
+        // wider than when that was saved: keep it on the screen.
+        if let f = (screen ?? NSScreen.main)?.visibleFrame, frame.maxX > f.maxX {
+            setFrameOrigin(NSPoint(x: f.maxX - frame.width, y: frame.minY))
+        }
     }
     override var canBecomeKey: Bool { true }
 }
@@ -1068,6 +1134,18 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add("Stop current reply", #selector(stop), "s").isEnabled = store.speaking
         add("Replay last reply", #selector(replay), "r").isEnabled = store.hasLast && !store.muted
 
+        let historyItem = NSMenuItem(title: "History", action: nil, keyEquivalent: "")
+        let past = NSMenu()
+        for reply in store.history {
+            let pi = NSMenuItem(title: reply.label, action: #selector(replayPast(_:)), keyEquivalent: "")
+            pi.target = self
+            pi.representedObject = reply
+            past.addItem(pi)
+        }
+        historyItem.submenu = past
+        historyItem.isEnabled = !store.history.isEmpty && !store.muted
+        menu.addItem(historyItem)
+
         let volumeItem = NSMenuItem()
         volumeItem.view = volumeRow()
         menu.addItem(volumeItem)
@@ -1138,6 +1216,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func flip() { store.setMuted(!store.muted); refreshIcon() }
     @objc func stop() { store.stop() }
     @objc func replay() { store.replay() }
+    @objc func replayPast(_ sender: NSMenuItem) {
+        if let past = sender.representedObject as? PastReply { store.replay(past) }
+    }
     @objc func pickVoice(_ sender: NSMenuItem) { store.setVoice(voices[sender.tag]) }
     @objc func togglePanel() {
         showPanel.toggle()

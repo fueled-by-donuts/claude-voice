@@ -9,8 +9,9 @@ Like the Mac app it talks to the hook only through files in ~/.claude (override 
   tts-volume           volume in percent, 5 to 100 (absent = 100)
   tts-voices.json      your voice list; if absent, hooks/tts-voices.json
   tts-cache/last.json  the last reply, which Replay plays again
+  tts-cache/history/   the last 20 replies, one <id>.json each
   tts-origin.json      written by the hook: link, project, speaking, kind, title, part, parts, levels, mutedAttempt
-Behaviour: hidden while idle; open (source, voice, bars, Stop, Replay, volume, Mute) while something plays;
+Behaviour: hidden while idle; open (source, voice, bars, Stop, Replay, history, volume, Mute) while something plays;
 a small badge for five minutes after it ends; click it to open the controls; a reply that arrives
 while muted shows a red "Muted" and shakes once. Right-click for Quit.
 """
@@ -35,6 +36,7 @@ VOICE_FILE = os.path.join(HOME, "tts-voice")
 VOLUME_FILE = os.path.join(HOME, "tts-volume")  # Claude Voice's own volume, 5 to 100 (percent)
 ORIGIN = os.path.join(HOME, "tts-origin.json")
 LAST = os.path.join(HOME, "tts-cache", "last.json")
+HISTORY = os.path.join(HOME, "tts-cache", "history")
 STOPPED = os.path.join(HOME, "tts-stopped-at")  # time of the last Stop
 PLAYERS = os.path.join(HOME, "tts-players")     # one file per playing player process, named by its pid
 HOOK = os.path.join(HOME, "hooks", "speak-reply.py")
@@ -150,6 +152,24 @@ def read_volume():
         return 100
 
 
+def load_history():
+    """The replies the hook kept, newest first, as (id, what the menu shows)."""
+    try:
+        names = sorted((n for n in os.listdir(HISTORY) if n.endswith(".json")), reverse=True)
+    except OSError:  # nothing has been spoken yet
+        return []
+    found = []
+    for name in names:
+        info = read_json(os.path.join(HISTORY, name))
+        if info.get("text") and info.get("at"):
+            at = time.localtime(info["at"])
+            when = time.strftime("%H:%M" if at[:3] == time.localtime()[:3] else "%b %d, %H:%M", at)
+            text = " ".join(info["text"].split())
+            text = text[:59].rstrip() + "…" if len(text) > 60 else text
+            found.append((name[:-5], f"{when} · {info.get('project') or '?'} · {text}"))
+    return found
+
+
 def read_json(path):
     for _ in range(3):  # the hook replaces the file while we may be reading it
         try:
@@ -254,14 +274,15 @@ class Store:
         if preview and not self.speaking and not self.muted:
             self._stop_then("--preview")
 
-    def replay(self):
-        self._stop_then("--replay")
+    def replay(self, *name):
+        """The last reply, or the one of that name in the history."""
+        self._stop_then("--replay", *name)
 
     @staticmethod
-    def _stop_then(flag):
+    def _stop_then(*flags):
         """Stop what plays, then start the new one (which began after the Stop, so isn't cancelled by it)."""
         stop_playing()
-        run_hook(flag)
+        run_hook(*flags)
 
 
 def rounded_points(x0, y0, x1, y1, r):
@@ -428,6 +449,19 @@ class Island:
             m.add_command(label=mark + voice_label(v), command=lambda v=v: self.store.set_voice(v))
         self.popup(m, event)
 
+    def history_menu(self):
+        m = tk.Menu(self.root, tearoff=0)
+        past = load_history()
+        for name, label in past:
+            m.add_command(label=label, command=lambda name=name: self.store.replay(name),
+                          state="disabled" if self.store.muted else "normal")
+        if not past:
+            m.add_command(label="No replies yet", state="disabled")
+        return m
+
+    def pick_history(self, event):
+        self.popup(self.history_menu(), event)
+
     @staticmethod
     def popup(menu, event):
         try:
@@ -512,6 +546,17 @@ class Island:
         self.hits.append((x, cy - S(15), x1, cy + S(15), lambda e: action()))
         return x1 + S(6)
 
+    def history_button(self, x, cy):
+        """A clock: the replies before this one."""
+        S, c = self.S, self.canvas
+        x1, mx, r = x + S(30), x + S(15), S(7)
+        color = DIM if self.store.muted else FG
+        c.create_oval(x, cy - S(15), x1, cy + S(15), fill=BTN, outline=BTN)
+        c.create_oval(mx - r, cy - r, mx + r, cy + r, outline=color, width=S(1.6))
+        c.create_line(mx, cy - S(4), mx, cy, mx + S(3), cy + S(2), fill=color, width=S(1.6))
+        self.hits.append((x, cy - S(15), x1, cy + S(15), self.pick_history))
+        return x1 + S(6)
+
     def button(self, x, cy, label, action, color=FG, w=54):
         S = self.S
         x1 = x + S(w)
@@ -527,7 +572,7 @@ class Island:
         heights = self.bar_heights(now, is_open and st.speaking and not self.volume_open)
         state = (is_open, st.project, st.kind, st.title, st.link, st.part, st.parts, st.muted, st.volume,
                  st.voice_id, st.speaking, self.volume_open)
-        W, H = (S(454), S(60)) if is_open else (S(112), S(36))
+        W, H = (S(490), S(60)) if is_open else (S(112), S(36))
         if (W, H) != self.size:
             self.size = (W, H)
             c.config(width=W, height=H)
@@ -562,6 +607,7 @@ class Island:
         x = S(258)
         x = self.button(x, cy, "Stop", stop_playing, RED if st.speaking else DIM, 44)
         x = self.button(x, cy, "Replay", st.replay, FG, 56)
+        x = self.history_button(x, cy)
         x = self.icon_button(x, cy, self.toggle_volume, DIM if st.muted else FG, "#48484a" if self.volume_open else BTN)
         self.icon_button(x, cy, lambda: st.set_muted(not st.muted), "white" if st.muted else FG,
                          RED if st.muted else BTN, crossed=True)
