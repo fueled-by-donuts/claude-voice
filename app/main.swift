@@ -10,6 +10,7 @@
 //                    "levels": [0..1], "levelHz": 30, "started": unix time}  (levels only for ElevenLabs audio)
 // Build and install: app/build.sh (or ./install.sh at the repo root). The .dmg: app/build-dmg.sh
 import AppKit
+import Combine
 import SwiftUI
 
 let home = ProcessInfo.processInfo.environment["CLAUDE_DIR"] ?? NSString(string: "~/.claude").expandingTildeInPath
@@ -27,6 +28,7 @@ struct PastReply: Identifiable {
     let project: String
     let text: String
     let at: Date
+    let link: URL?
 
     private static let time: DateFormatter = {
         let f = DateFormatter()
@@ -42,9 +44,10 @@ struct PastReply: Identifiable {
         return f
     }()
 
+    var when: String { (Calendar.current.isDateInToday(at) ? Self.time : Self.day).string(from: at) }
+    var line: String { text.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+    /// One line, for the menu bar.
     var label: String {
-        let when = (Calendar.current.isDateInToday(at) ? Self.time : Self.day).string(from: at)
-        let line = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         return "\(when) · \(project) · " + (line.count > 60 ? line.prefix(59).trimmingCharacters(in: .whitespaces) + "…" : line)
     }
 
@@ -55,7 +58,8 @@ struct PastReply: Identifiable {
                   let info = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let text = info["text"] as? String, let at = info["at"] as? Double else { return nil }
             return PastReply(id: String(name.dropLast(5)), project: info["project"] as? String ?? "?",
-                             text: text, at: Date(timeIntervalSince1970: at))
+                             text: text, at: Date(timeIntervalSince1970: at),
+                             link: (info["link"] as? String).flatMap(URL.init(string:)))
         }
     }
 }
@@ -99,6 +103,8 @@ final class Store: ObservableObject {
     @Published var speaking = false
     @Published var hasLast = false
     @Published var history: [PastReply] = []
+    /// The earlier replies are open under the pill (the island keeps its own: NotchState.history).
+    @Published var pillHistory = false
     /// "reply" (a session's reply) or "request" (text an agent sent to be read in full).
     @Published var kind = "reply"
     @Published var title: String?
@@ -482,14 +488,13 @@ struct IconButton: View {
 struct Panel: View {
     @ObservedObject var store: Store
     @AppStorage("showPanel") private var shown = true
-
     var body: some View {
         HStack(spacing: 2) {
             Bars(store: store)
                 .foregroundStyle(store.muted ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Color.accentColor))
                 .padding(.leading, 16)
                 .padding(.trailing, 4)
-            ControlsRow(store: store)
+            ControlsRow(store: store, showHistory: $store.pillHistory)
         }
         .environment(\.animateVoice, shown)
         .padding(.leading, 0)
@@ -509,6 +514,7 @@ struct Panel: View {
 /// Session title, voice picker, history, stop or replay, volume, mute. Shared by the pill and the notch.
 struct ControlsRow: View {
     @ObservedObject var store: Store
+    @Binding var showHistory: Bool
     var barsAfterTitle = false  // the island shows its voice animation between the title and the buttons
     @State private var hoverTitle = false
     @State private var showVolume = false  // the slider is in the title's place; each copy (pill, island) has its own
@@ -556,21 +562,9 @@ struct ControlsRow: View {
             .fixedSize()
             .help("Voice")
 
-            if !store.history.isEmpty && !store.muted {
-                Menu {
-                    ForEach(store.history) { past in
-                        Button(past.label) { store.replay(past) }
-                    }
-                } label: {
-                    Image(systemName: "clock")
-                        .font(.system(size: 13, weight: .semibold))
-                        .frame(width: 28, height: 28)
-                        .contentShape(Circle())
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .help("Play an earlier reply")
+            if !store.history.isEmpty {
+                IconButton(symbol: "clock", help: "Earlier replies",
+                           fill: showHistory ? .primary.opacity(0.16) : nil) { showHistory.toggle() }
             }
 
             if store.speaking {
@@ -612,6 +606,162 @@ struct ControlsRow: View {
         .disabled(store.link == nil)
         .onHover { hoverTitle = $0 }
         .help("Go to this session")
+    }
+}
+
+/// The last 20 replies, all in one list or one project at a time.
+struct HistoryPanel: View {
+    @ObservedObject var store: Store
+    var line = true  // between it and the island's controls
+    @AppStorage("historyByProject") private var byProject = false
+    @State private var picked: String?
+    static let height: CGFloat = 340
+
+    /// Each project once, the one that spoke last first.
+    private var projects: [(name: String, count: Int)] {
+        var order: [String] = [], counts: [String: Int] = [:]
+        for past in store.history {
+            if counts[past.project] == nil { order.append(past.project) }
+            counts[past.project, default: 0] += 1
+        }
+        return order.map { ($0, counts[$0]!) }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker("Show", selection: $byProject) {
+                Text("All").tag(false)
+                Text("By project").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .controlSize(.small)
+            .frame(width: 180)
+            .padding(.vertical, 9)
+            if byProject {
+                let names = projects
+                let current = names.contains { $0.name == picked } ? picked : names.first?.name
+                HStack(spacing: 0) {
+                    list {
+                        ForEach(names, id: \.name) { p in
+                            ProjectRow(name: p.name, count: p.count, on: p.name == current) { picked = p.name }
+                        }
+                    }
+                    .frame(width: 166)
+                    Rectangle().fill(.primary.opacity(0.1)).frame(width: 1)
+                    list {
+                        ForEach(store.history.filter { $0.project == current }) { PastRow(store: store, past: $0, named: false) }
+                    }
+                    .id(current)  // another project starts at its top
+                }
+            } else {
+                list { ForEach(store.history) { PastRow(store: store, past: $0, named: true) } }
+            }
+        }
+        .overlay(alignment: .top) { if line { Rectangle().fill(.primary.opacity(0.1)).frame(height: 1) } }
+    }
+
+    private func list<Rows: View>(@ViewBuilder _ rows: () -> Rows) -> some View {
+        ScrollView {
+            VStack(spacing: 0, content: rows).padding(.horizontal, 8).padding(.bottom, 16)
+        }
+        // Rows fade out at the bottom, clear of the island's round corners.
+        .mask(LinearGradient(stops: [.init(color: .black, location: 0.9), .init(color: .clear, location: 1)],
+                             startPoint: .top, endPoint: .bottom))
+    }
+}
+
+private struct ProjectRow: View {
+    let name: String
+    let count: Int
+    let on: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                ProjectBadge(name: name, size: 22)
+                Text(name).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                Spacer(minLength: 0)
+                Text("\(count)").font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(.primary.opacity(on ? 0.12 : 0)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(name)
+    }
+}
+
+/// One earlier reply. A click plays it; pointing at it shows Play and Go to this session.
+private struct PastRow: View {
+    @ObservedObject var store: Store
+    let past: PastReply
+    let named: Bool  // with its project: the list of all replies
+    @State private var hover = false
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            if named { ProjectBadge(name: past.project, size: 26) }
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    if named { Text(past.project).font(.system(size: 12, weight: .semibold)) }
+                    Text(past.when).font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
+                }
+                .lineLimit(1)
+                Text(past.line)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.primary.opacity(0.8))
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(8)
+        .contentShape(Rectangle())
+        .onTapGesture { play() }
+        .overlay(alignment: .trailing) {
+            if hover {
+                HStack(spacing: 6) {
+                    if let link = past.link {
+                        round("arrow.up.right", "Go to this session", .primary.opacity(0.12)) { NSWorkspace.shared.open(link) }
+                    }
+                    if !store.muted { round("play.fill", "Play this reply", .accentColor, action: play) }
+                }
+                .padding(.trailing, 8)
+                .padding(.leading, 20)
+                .frame(maxHeight: .infinity)
+                // Over the end of the text, so the text doesn't wrap again under the pointer.
+                .background(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: under, location: 0.25)],
+                                           startPoint: .leading, endPoint: .trailing))
+            }
+        }
+        .background(hover ? under : .clear)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .onHover { hover = $0 }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { play() }
+    }
+
+    @Environment(\.colorScheme) private var scheme
+    private var under: Color { Color(white: scheme == .dark ? 0.13 : 0.88) }
+
+    private func play() { if !store.muted { store.replay(past) } }
+
+    private func round(_ symbol: String, _ help: String, _ fill: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(fill == .accentColor ? .white : .primary)
+                .frame(width: 28, height: 28)
+                .background(Circle().fill(fill))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
     }
 }
 
@@ -703,11 +853,14 @@ final class NotchState: ObservableObject {
     @Published var mutedFlash = false // something tried to play while muted: show it briefly
     @Published var ready = false      // a reply finished in the last few minutes: stay as a small peek
     @Published var shakes: CGFloat = 0
+    @Published var history = false    // the open island has the earlier replies under its controls
     let wing: CGFloat = 38            // width beside the notch for the badge and the bars
     let flare: CGFloat = 8            // top corners curve outward into the menu bar by this much
-    var openSize: CGSize { CGSize(width: max(geo.width + 2 * wing, 450), height: geo.height + 66) }
-    /// The window: the open island, its flares, and room for the spring to overshoot.
-    var maxSize: CGSize { CGSize(width: openSize.width + 2 * flare + 40, height: openSize.height + 16) }
+    var openSize: CGSize {
+        CGSize(width: max(geo.width + 2 * wing, 450), height: geo.height + 66 + (history ? HistoryPanel.height : 0))
+    }
+    /// The window: the open island with its history, its flares, and room for the spring to overshoot.
+    var maxSize: CGSize { CGSize(width: openSize.width + 2 * flare + 40, height: geo.height + 66 + HistoryPanel.height + 16) }
 
     /// The island's body (without flares). Nothing playing: the notch itself, drawn invisible.
     func size(speaking: Bool) -> CGSize {
@@ -759,24 +912,31 @@ struct Badge: View {
     @ObservedObject var store: Store
     let size: CGFloat
 
-    var color: Color {
-        if store.isRequest { return Color(red: 0.36, green: 0.33, blue: 0.85) }
-        let name = store.project ?? "?"
-        let hue = Double(name.unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) & 0xffff } % 360) / 360
-        return Color(hue: hue, saturation: 0.55, brightness: 0.85)
+    var body: some View {
+        if store.isRequest {
+            RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
+                .fill(Color(red: 0.36, green: 0.33, blue: 0.85))
+                .frame(width: size, height: size)
+                .overlay { Image(systemName: "book.fill").font(.system(size: size * 0.5, weight: .semibold)) }
+                .foregroundStyle(.white)
+        } else {
+            ProjectBadge(name: store.project ?? "?", size: size)
+        }
     }
+}
+
+struct ProjectBadge: View {
+    let name: String
+    let size: CGFloat
 
     var body: some View {
+        let hue = Double(name.unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) & 0xffff } % 360) / 360
         RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
-            .fill(color)
+            .fill(Color(hue: hue, saturation: 0.55, brightness: 0.85))
             .frame(width: size, height: size)
             .overlay {
-                if store.isRequest {
-                    Image(systemName: "book.fill").font(.system(size: size * 0.5, weight: .semibold))
-                } else {
-                    Text(String((store.project ?? "?").prefix(1)).uppercased())
-                        .font(.system(size: size * 0.55, weight: .bold, design: .rounded))
-                }
+                Text(String(name.prefix(1)).uppercased())
+                    .font(.system(size: size * 0.55, weight: .bold, design: .rounded))
             }
             .foregroundStyle(.white)
     }
@@ -814,11 +974,20 @@ struct NotchView: View {
                 .environment(\.animateVoice, !open && peek)
 
                 // Open: the full controls under the notch.
-                HStack(spacing: 10) {
-                    Badge(store: store, size: 38)
-                    ControlsRow(store: store, barsAfterTitle: true)
+                VStack(spacing: 0) {
+                    HStack(spacing: 10) {
+                        Badge(store: store, size: 38)
+                        ControlsRow(store: store, showHistory: $notch.history, barsAfterTitle: true)
+                    }
+                    .padding(.horizontal, 16)
+                    .frame(height: 60, alignment: .top)
+                    if notch.history {
+                        HistoryPanel(store: store)
+                            .frame(height: HistoryPanel.height)
+                            .transition(.asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.15).delay(0.12)),
+                                                    removal: .opacity.animation(.easeOut(duration: 0.06))))
+                    }
                 }
-                .padding(.horizontal, 16)
                 .padding(.top, notch.geo.height + 6)
                 .opacity(open ? 1 : 0)
                 .environment(\.animateVoice, open)
@@ -841,6 +1010,7 @@ struct NotchView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .environment(\.colorScheme, .dark)
         .animation(spring, value: open)
+        .animation(spring, value: notch.history)
         .animation(spring, value: store.speaking)
         .animation(spring, value: notch.mutedFlash)
         .animation(.spring(duration: 0.2, bounce: 0.35), value: notch.hover)
@@ -872,7 +1042,44 @@ final class NotchPanel: NSPanel {
 }
 
 final class FloatingPanel: NSPanel {
+    private let history: NSPanel
+    private var historyWatch: AnyCancellable?
+
+    /// The earlier replies, in a window of their own that moves with the pill. Not a popover: this app
+    /// is never the active one, and a popover then stays open when another app is clicked.
+    private static func historyPanel(_ store: Store) -> NSPanel {
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        let view = HistoryPanel(store: store, line: false)
+            .frame(width: 450, height: HistoryPanel.height)
+            .background(.regularMaterial, in: shape)
+            .overlay(shape.strokeBorder(.primary.opacity(0.08)))
+        let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 450, height: HistoryPanel.height),
+                        styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        p.level = .floating
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        p.backgroundColor = .clear
+        p.isOpaque = false
+        p.hasShadow = true
+        p.hidesOnDeactivate = false
+        p.contentView = FirstClickHostingView(rootView: view)
+        return p
+    }
+
+    private func showHistory(_ on: Bool) {
+        guard on, isVisible else {
+            if history.parent != nil { removeChildWindow(history) }
+            return history.orderOut(nil)
+        }
+        // Under the pill, right edges in line; above it when there is no room below.
+        let size = history.frame.size, room = (screen ?? NSScreen.main)?.visibleFrame ?? frame
+        let below = frame.minY - size.height + 4
+        history.setFrameOrigin(NSPoint(x: min(max(frame.maxX - 10 - size.width, room.minX + 8), room.maxX - size.width - 8),
+                                       y: below > room.minY ? below : frame.maxY - 4))
+        addChildWindow(history, ordered: .above)
+    }
+
     init(store: Store) {
+        history = Self.historyPanel(store)
         super.init(contentRect: NSRect(x: 0, y: 0, width: 320, height: 73),
                    styleMask: [.borderless, .nonactivatingPanel],
                    backing: .buffered, defer: false)
@@ -897,6 +1104,7 @@ final class FloatingPanel: NSPanel {
             setFrameOrigin(NSPoint(x: f.maxX - frame.width - 16, y: f.maxY - frame.height - 16))
         }
         setFrameAutosaveName("ClaudeVoicePanel")
+        historyWatch = store.$pillHistory.removeDuplicates().dropFirst().sink { [weak self] in self?.showHistory($0) }
         // Last, because naming the frame moves the window to the saved place again. The pill may be
         // wider than when that was saved: keep it on the screen.
         if let f = (screen ?? NSScreen.main)?.visibleFrame, frame.maxX > f.maxX {
@@ -940,6 +1148,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                 onClose: { [weak self] in self?.setOpen(false) })
         // A click anywhere outside the island closes it. Mouse monitors need no permission.
         NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            if self?.store.pillHistory == true { self?.store.pillHistory = false }
             // While something plays the island stays open; otherwise a click elsewhere folds it.
             if self?.notch.expanded == true && self?.store.speaking == false { self?.setOpen(false) }
         }
@@ -962,7 +1171,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func showControls() {
-        if showPanel { panel.orderFrontRegardless() } else { panel.orderOut(nil) }
+        if showPanel {
+            panel.orderFrontRegardless()
+        } else {
+            store.pillHistory = false
+            panel.orderOut(nil)
+        }
         if showNotch {
             placeNotchWindow()
             notchPanel.orderFrontRegardless()
@@ -1010,6 +1224,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func setOpen(_ open: Bool, haptic: Bool = true) {
         guard open != notch.expanded else { return }
         notch.expanded = open
+        if !open { notch.history = false }
         notch.hover = false
         if haptic { playHaptic() }
         followPointer()

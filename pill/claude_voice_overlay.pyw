@@ -10,6 +10,7 @@ Like the Mac app it talks to the hook only through files in ~/.claude (override 
   tts-voices.json      your voice list; if absent, hooks/tts-voices.json
   tts-cache/last.json  the last reply, which Replay plays again
   tts-cache/history/   the last 20 replies, one <id>.json each
+  tts-history-view     "projects" = the history shows one project at a time; absent = all replies
   tts-origin.json      written by the hook: link, project, speaking, kind, title, part, parts, levels, mutedAttempt
 Behaviour: hidden while idle; open (source, voice, bars, Stop, Replay, history, volume, Mute) while something plays;
 a small badge for five minutes after it ends; click it to open the controls; a reply that arrives
@@ -26,6 +27,7 @@ import subprocess
 import sys
 import time
 import tkinter as tk
+import tkinter.font as tkfont
 
 WINDOWS = sys.platform == "win32"
 LINUX = sys.platform.startswith("linux")
@@ -37,11 +39,13 @@ VOLUME_FILE = os.path.join(HOME, "tts-volume")  # Claude Voice's own volume, 5 t
 ORIGIN = os.path.join(HOME, "tts-origin.json")
 LAST = os.path.join(HOME, "tts-cache", "last.json")
 HISTORY = os.path.join(HOME, "tts-cache", "history")
+HISTORY_VIEW = os.path.join(HOME, "tts-history-view")
 STOPPED = os.path.join(HOME, "tts-stopped-at")  # time of the last Stop
 PLAYERS = os.path.join(HOME, "tts-players")     # one file per playing player process, named by its pid
 HOOK = os.path.join(HOME, "hooks", "speak-reply.py")
 VOICES = [os.path.join(HOME, "tts-voices.json"), os.path.join(HOME, "hooks", "tts-voices.json")]
 
+HISTORY_ROWS = 5        # replies the open history shows at once; the wheel moves through the rest
 VOLUME_SECONDS = 2      # the volume slider gives the title its place back when left alone this long
 PEEK_SECONDS = 300      # how long the small badge stays after something finished
 FPS = 30
@@ -153,7 +157,7 @@ def read_volume():
 
 
 def load_history():
-    """The replies the hook kept, newest first, as (id, what the menu shows)."""
+    """The replies the hook kept, newest first."""
     try:
         names = sorted((n for n in os.listdir(HISTORY) if n.endswith(".json")), reverse=True)
     except OSError:  # nothing has been spoken yet
@@ -164,9 +168,8 @@ def load_history():
         if info.get("text") and info.get("at"):
             at = time.localtime(info["at"])
             when = time.strftime("%H:%M" if at[:3] == time.localtime()[:3] else "%b %d, %H:%M", at)
-            text = " ".join(info["text"].split())
-            text = text[:59].rstrip() + "…" if len(text) > 60 else text
-            found.append((name[:-5], f"{when} · {info.get('project') or '?'} · {text}"))
+            found.append({"id": name[:-5], "when": when, "project": info.get("project") or "?",
+                          "text": " ".join(info["text"].split()), "link": info.get("link")})
     return found
 
 
@@ -339,6 +342,12 @@ class Island:
         self.ended_at = None
         self.user_open = False
         self.left_at = None
+        self.history_open = False
+        self.past, self.past_stamp = [], None   # the replies, and the folder they were read from
+        self.by_project = os.path.exists(HISTORY_VIEW)
+        self.picked = None                      # the project shown, when by_project
+        self.scroll = 0                         # the first reply shown
+        self.fonts = {}
         self.attempt_until = self.shake_until = 0.0
         self.store.reload()
         self.seen_attempt = self.store.muted_attempt  # don't replay a shake from before we started
@@ -357,6 +366,7 @@ class Island:
             self.user_open, self.ended_at = False, None
         if self.was_speaking and not st.speaking:
             self.ended_at = now
+            self.user_open = self.user_open or self.history_open  # still being read: wait for the pointer to leave
         self.was_speaking = st.speaking
         if st.muted_attempt and st.muted_attempt != self.seen_attempt:
             self.seen_attempt = st.muted_attempt
@@ -375,6 +385,8 @@ class Island:
                 self.volume_used = now
             if now - self.volume_used > VOLUME_SECONDS or not (st.speaking or self.user_open):
                 self.volume_open = False
+        if not (st.speaking or self.user_open):
+            self.history_open = False
         peek = self.ended_at is not None and now - self.ended_at < PEEK_SECONDS
         visible = st.speaking or peek or now < self.attempt_until or self.user_open
         return visible, st.speaking or self.user_open
@@ -427,11 +439,14 @@ class Island:
             self.store.set_volume(self.store.volume, preview=True)
 
     def wheel(self, event, direction=0):
-        """The wheel over the slider changes the volume in steps of 5."""
+        """The wheel over the slider changes the volume in steps of 5; over the history it scrolls."""
+        step = direction or (1 if event.delta > 0 else -1)
+        if self.history_open and event.y > self.S(60):
+            self.scroll -= step  # draw() keeps it in range
+            return
         if not self.on_slider(event.x, event.y):
             return
         self.volume_used = time.time()
-        step = direction or (1 if event.delta > 0 else -1)
         self.store.set_volume(self.store.volume + 5 * step)
 
     def go_to_origin(self, _event):
@@ -449,18 +464,40 @@ class Island:
             m.add_command(label=mark + voice_label(v), command=lambda v=v: self.store.set_voice(v))
         self.popup(m, event)
 
-    def history_menu(self):
-        m = tk.Menu(self.root, tearoff=0)
-        past = load_history()
-        for name, label in past:
-            m.add_command(label=label, command=lambda name=name: self.store.replay(name),
-                          state="disabled" if self.store.muted else "normal")
-        if not past:
-            m.add_command(label="No replies yet", state="disabled")
-        return m
+    def toggle_history(self):
+        self.history_open, self.scroll = not self.history_open, 0
 
-    def pick_history(self, event):
-        self.popup(self.history_menu(), event)
+    def show_by_project(self, on):
+        self.by_project, self.scroll = on, 0
+        try:
+            if on:
+                with open(HISTORY_VIEW, "w", encoding="utf-8") as f:
+                    f.write("projects")
+            else:
+                os.remove(HISTORY_VIEW)
+        except OSError:
+            pass
+
+    def pick_project(self, name):
+        self.picked, self.scroll = name, 0
+
+    def play_past(self, past):
+        if not self.store.muted:
+            self.store.replay(past["id"])
+
+    def read_history(self):
+        """The replies to list, read again only when the hook has added or dropped one."""
+        stamp = file_stamp(HISTORY)
+        if stamp != self.past_stamp:
+            self.past, self.past_stamp = load_history(), stamp
+        projects = {}  # each once, the one that spoke last first
+        for p in self.past:
+            projects[p["project"]] = projects.get(p["project"], 0) + 1
+        if self.picked not in projects:
+            self.picked = next(iter(projects), None)
+        shown = [p for p in self.past if p["project"] == self.picked] if self.by_project else self.past
+        self.scroll = max(0, min(self.scroll, len(shown) - HISTORY_ROWS))
+        return projects, shown
 
     @staticmethod
     def popup(menu, event):
@@ -501,11 +538,11 @@ class Island:
                 self.canvas.coords(self.bar_ids[i], *rounded_points(*self.bar_box(i, h)))
         self.drawn_bars = heights
 
-    def badge(self, cx, cy, r):
-        project = self.store.project or "?"
-        color = BADGES[int(hashlib.sha1(project.encode()).hexdigest(), 16) % len(BADGES)]
-        if self.store.kind == "request":
-            color = "#5e5ce6"
+    def badge(self, cx, cy, r, project=None):
+        """What is playing, or the given project."""
+        color = "#5e5ce6" if project is None and self.store.kind == "request" else None
+        project = project or self.store.project or "?"
+        color = color or BADGES[int(hashlib.sha1(project.encode()).hexdigest(), 16) % len(BADGES)]
         self.canvas.create_oval(cx - r, cy - r, cx + r, cy + r, fill=color, outline=color)
         self.canvas.create_text(cx, cy, text=project[:1].upper(), fill="white", font=(FONT, max(8, int(r / self.scale * 0.9)), "bold"))
 
@@ -547,15 +584,104 @@ class Island:
         return x1 + S(6)
 
     def history_button(self, x, cy):
-        """A clock: the replies before this one."""
+        """A clock: opens the replies before this one, under the controls."""
         S, c = self.S, self.canvas
         x1, mx, r = x + S(30), x + S(15), S(7)
-        color = DIM if self.store.muted else FG
-        c.create_oval(x, cy - S(15), x1, cy + S(15), fill=BTN, outline=BTN)
+        color = FG
+        fill = "#48484a" if self.history_open else BTN
+        c.create_oval(x, cy - S(15), x1, cy + S(15), fill=fill, outline=fill)
         c.create_oval(mx - r, cy - r, mx + r, cy + r, outline=color, width=S(1.6))
         c.create_line(mx, cy - S(4), mx, cy, mx + S(3), cy + S(2), fill=color, width=S(1.6))
-        self.hits.append((x, cy - S(15), x1, cy + S(15), self.pick_history))
+        self.hits.append((x, cy - S(15), x1, cy + S(15), lambda e: self.toggle_history()))
         return x1 + S(6)
+
+    def fit(self, text, width, size, lines=1, weight="normal"):
+        """The text wrapped to `width` in at most `lines` lines, with … where it was cut."""
+        font = self.fonts.setdefault((size, weight), tkfont.Font(root=self.root, family=FONT, size=size, weight=weight))
+        out, rest = [], text
+        while rest and len(out) < lines:
+            n = len(rest)
+            if font.measure(rest) > width:
+                low, n = 1, len(rest)  # the longest start that fits
+                while low < n:
+                    mid = (low + n + 1) // 2
+                    low, n = (mid, n) if font.measure(rest[:mid]) <= width else (low, mid - 1)
+                if len(out) + 1 < lines:
+                    n = rest.rfind(" ", 0, n + 1) if " " in rest[:n + 1] else n
+                    n = n or 1
+                else:
+                    while n > 1 and font.measure(rest[:n].rstrip() + "…") > width:
+                        n -= 1
+                    out.append(rest[:n].rstrip() + "…")
+                    break
+            out.append(rest[:n].rstrip())
+            rest = rest[n:].lstrip()
+        return "\n".join(out)
+
+    def history(self, W, projects, shown):
+        """The earlier replies under the controls: all of them, or one project at a time."""
+        S, c, top = self.S, self.canvas, self.S(60)
+        px, py = self.pointer if self.hover else (-1, -1)
+        c.create_line(S(1), top, W - S(1), top, fill="#3a3a3c")
+        x = W / 2 - S(94)
+        for label, on in (("All", False), ("By project", True)):
+            fill = "#636366" if on == self.by_project else BTN
+            rounded(c, x, top + S(8), x + S(92), top + S(30), S(8), fill=fill, outline=fill)
+            c.create_text(x + S(46), top + S(19), text=label, fill=FG, font=(FONT, 9))
+            self.hits.append((x, top + S(8), x + S(92), top + S(30), lambda e, on=on: self.show_by_project(on)))
+            x += S(96)
+        y0, left = top + S(38), S(8)
+        if not shown:
+            c.create_text(W / 2, y0 + S(60), text="No replies yet", fill=DIM, font=(FONT, 10))
+        if self.by_project and shown:
+            left = S(160)
+            c.create_line(left - S(4), y0, left - S(4), y0 + S(56) * HISTORY_ROWS - S(8), fill="#3a3a3c")
+            for i, (name, count) in enumerate(list(projects.items())[:8]):
+                y = y0 + S(34) * i
+                if name == self.picked:
+                    rounded(c, S(8), y, left - S(10), y + S(32), S(9), fill="#3a3a3c", outline="#3a3a3c")
+                self.badge(S(26), y + S(16), S(10), name)
+                c.create_text(S(42), y + S(16), anchor="w", text=self.fit(name, S(84), 9), fill=FG, font=(FONT, 9))
+                c.create_text(left - S(16), y + S(16), anchor="e", text=str(count), fill=DIM, font=(FONT, 9))
+                self.hits.append((S(8), y, left - S(10), y + S(32), lambda e, name=name: self.pick_project(name)))
+        for i, past in enumerate(shown[self.scroll:self.scroll + HISTORY_ROWS]):
+            y, x1 = y0 + S(56) * i, W - S(12)
+            over = left <= px <= x1 and y <= py < y + S(56)
+            tx, room = left + S(8), x1 - left - S(16)
+            if over:
+                rounded(c, left, y, x1, y + S(54), S(10), fill=BTN, outline=BTN)
+            if not self.by_project:
+                self.badge(left + S(21), y + S(20), S(13), past["project"])
+                tx, room = tx + S(34), room - S(34)
+            if over:  # the text makes room for the buttons
+                bx = x1 - S(8)
+                actions = [] if self.store.muted else [("▶", ACCENT, lambda e, p=past: self.play_past(p))]
+                if past["link"]:
+                    actions.append(("↗", "#48484a", lambda e, p=past: open_link(p["link"])))
+                for label, fill, action in actions:
+                    c.create_oval(bx - S(28), y + S(13), bx, y + S(41), fill=fill, outline=fill)
+                    c.create_text(bx - S(14), y + S(27), text=label, fill="white", font=(FONT, 10))
+                    self.hits.append((bx - S(28), y + S(13), bx, y + S(41), action))
+                    bx, room = bx - S(34), room - S(34)
+            wx = tx
+            if not self.by_project:
+                name = c.create_text(tx, y + S(11), anchor="w", text=self.fit(past["project"], S(200), 9, weight="bold"),
+                                     fill=FG, font=(FONT, 9, "bold"))
+                wx = c.bbox(name)[2] + S(6)
+            c.create_text(wx, y + S(11), anchor="w", text=past["when"], fill=DIM, font=(FONT, 8))
+            c.create_text(tx, y + S(20), anchor="nw", text=self.fit(past["text"], room, 9, 2), fill="#c7c7cc", font=(FONT, 9))
+            self.hits.append((left, y, x1, y + S(55), lambda e, p=past: self.play_past(p)))
+        if len(shown) > HISTORY_ROWS:
+            track = S(56) * HISTORY_ROWS - S(8)
+            ty, th = y0 + track * self.scroll / len(shown), track * HISTORY_ROWS / len(shown)
+            c.create_line(W - S(6), ty, W - S(6), ty + th, fill="#636366", width=S(3), capstyle="round")
+
+    def over_row(self):
+        """The history row the pointer is on: pointing at another one redraws."""
+        if not (self.history_open and self.hover):
+            return None
+        x, y = self.pointer
+        return x < self.S(156) and self.by_project, (y - self.S(98)) // self.S(56)
 
     def button(self, x, cy, label, action, color=FG, w=54):
         S = self.S
@@ -571,8 +697,12 @@ class Island:
         S, st, c = self.S, self.store, self.canvas
         heights = self.bar_heights(now, is_open and st.speaking and not self.volume_open)
         state = (is_open, st.project, st.kind, st.title, st.link, st.part, st.parts, st.muted, st.volume,
-                 st.voice_id, st.speaking, self.volume_open)
+                 st.voice_id, st.speaking, self.volume_open, self.history_open)
         W, H = (S(490), S(60)) if is_open else (S(112), S(36))
+        if is_open and self.history_open:
+            H += S(38 + 56 * HISTORY_ROWS)
+            projects, shown = self.read_history()
+            state += (self.by_project, self.picked, self.scroll, self.past_stamp, self.over_row())
         if (W, H) != self.size:
             self.size = (W, H)
             c.config(width=W, height=H)
@@ -588,6 +718,9 @@ class Island:
         self.hits = []
         self.track = None
         rounded(c, 1, 1, W - 1, H - 1, H / 2 if not is_open else S(22), fill=BG, outline="#3a3a3c")
+        if is_open and self.history_open:
+            self.history(W, projects, shown)
+            H = S(60)  # the controls stay in the top row
         cy = H / 2
         accent = DIM if st.muted else ACCENT
         if not is_open:

@@ -111,23 +111,39 @@ class Pill(unittest.TestCase):
 
     def test_the_history_lists_replies_newest_first_and_plays_the_one_picked(self):
         os.makedirs(pill.HISTORY, exist_ok=True)
-        for name, text in (("001-1", "older " + "word " * 40), ("002-1", "newer")):
+        for name, project, text in (("001-1", "blog", "older " + "word " * 40), ("002-1", "acme-shop", "newer")):
             path = os.path.join(pill.HISTORY, name + ".json")
             with open(path, "w", encoding="utf-8") as f:
-                json.dump({"text": text, "project": "acme-shop", "at": time.time()}, f)
+                json.dump({"text": text, "project": project, "at": time.time()}, f)
             self.addCleanup(os.remove, path)
-        menus, ran = [], []
-        self.island.popup = lambda menu, event: menus.append(menu)
+        ran = []
         self.addCleanup(setattr, pill, "run_hook", pill.run_hook)
         pill.run_hook = lambda *flags: ran.append(flags)
         self.frames()
         self.press(-3)  # the clock, left of the volume
-        labels = [menus[0].entrycget(i, "label") for i in range(menus[0].index("end") + 1)]
-        self.assertEqual(len(labels), 2)
-        self.assertTrue(labels[0].endswith("acme-shop · newer"), labels[0])
-        self.assertTrue(labels[1].endswith("…"), labels[1])
-        menus[0].invoke(1)
+        self.assertGreater(self.island.size[1], self.island.S(300))
+        self.text_item("newer")
+        c = self.island.canvas
+        older = next(i for i in c.find_all() if c.type(i) == "text" and c.itemcget(i, "text").startswith("older"))
+        self.assertTrue(c.itemcget(older, "text").endswith("…"))
+        self.assertEqual(c.itemcget(older, "text").count("\n"), 1, "two lines")
+        self.assertGreater(c.bbox(older)[1], c.bbox(self.text_item("newer"))[1])
+        self.click_on(older)
         self.assertEqual(ran, [("--replay", "001-1")])
+
+        self.click_on(self.text_item("By project"))
+        self.click_on(self.text_item("blog"))
+        with self.assertRaises(StopIteration):
+            self.text_item("newer")
+        self.click_on(self.text_item("All"))
+        self.text_item("newer")
+        self.press(-3)
+        self.assertEqual(self.island.size[1], self.island.S(60))
+
+    def click_on(self, item):
+        x0, y0, x1, y1 = self.island.canvas.bbox(item)
+        self.island.click(types.SimpleNamespace(x=(x0 + x1) / 2, y=(y0 + y1) / 2))
+        self.frames(2)
 
     def volume_file(self):
         try:
