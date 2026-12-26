@@ -18,6 +18,7 @@ Volume: echo 60 > ~/.claude/tts-volume   (percent, 5 to 100; absent = 100). Elev
 Stop the current reply and cancel queued ones: speak-reply.py --stop
 Print the spoken text without speaking: speak-reply.py --print < payload.json
 Play the last reply again: speak-reply.py --replay     Preview the chosen voice: speak-reply.py --preview
+Play an older one: speak-reply.py --replay ID   (ID: a file name in ~/.claude/tts-cache/history, without .json)
 Read any text in full (a story, a doc), shown as requested by this session:
     speak-reply.py --say "Title" < text.md     (returns at once; Stop ends it)
 """
@@ -49,6 +50,7 @@ MUTE = os.path.join(HOME, "tts-off")
 LOCK = os.path.join(HOME, "tts.lock")
 ORIGIN = os.path.join(HOME, "tts-origin.json")  # read by the Claude Voice menu bar app
 LAST_DIR = os.path.join(HOME, "tts-cache")       # last.json + last.mp3: the reply Replay plays again
+HISTORY = 20                                     # replies kept in LAST_DIR/history, as <id>.json + <id>.mp3
 VOICE_FILE = os.path.join(HOME, "tts-voice")    # written by the Claude Voice menu bar app
 VOLUME_FILE = os.path.join(HOME, "tts-volume")  # percent, 5 to 100, written by the app's volume slider
 LOCAL_CONFIG = os.path.join(HOME, "tts-local.json")  # local voices: the Python and port of the voice server
@@ -489,18 +491,49 @@ def mark_origin(cwd, speaking, levels=None, link=None, extra=None, started=None)
     replace_file(tmp, ORIGIN)
 
 
-def save_last(text, cwd, audio, link=None):
-    """Keep the reply, and the voice that spoke it, so Replay can play it again
+def save_entry(base, entry, audio):
+    """Write <base>.mp3 and <base>.json: a reply, and the voice that spoke it, so it can play again
     without another ElevenLabs call while the voice is unchanged."""
-    os.makedirs(LAST_DIR, exist_ok=True)
-    mp3 = os.path.join(LAST_DIR, "last.mp3")
+    os.makedirs(os.path.dirname(base), exist_ok=True)
+    mp3 = base + ".mp3"
     if audio:
         with open(mp3, "wb") as f:
             f.write(audio)
     elif os.path.exists(mp3):
         os.remove(mp3)
-    with open(os.path.join(LAST_DIR, "last.json"), "w", encoding="utf-8") as f:
-        json.dump({"text": text, "cwd": cwd, "link": (origin_link() if link is None else link) or None, "voice": voice_id()}, f)
+    tmp = f"{base}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({**entry, "voice": voice_id()}, f)
+    replace_file(tmp, base + ".json")
+
+
+def save_last(text, cwd, audio, link=None, started=None):
+    """Keep the reply as the last one, for Replay, and in the history. `started` names it there, so
+    saving the same reply again (once its audio is whole) doesn't list it twice."""
+    started = started or time.time()
+    entry = {"text": text, "cwd": cwd, "link": (origin_link() if link is None else link) or None}
+    save_entry(os.path.join(LAST_DIR, "last"), entry, audio)
+    # Sorts by age. The pid keeps apart two sessions that finish together.
+    name = f"{int(started * 1e6):017d}-{os.getpid()}"
+    save_entry(history_base(name), {**entry, "project": project_label(cwd), "at": started}, audio)
+    trim_history()
+
+
+def history_base(name):
+    return os.path.join(LAST_DIR, "history", os.path.basename(name))
+
+
+def trim_history():
+    """Drop all but the newest HISTORY replies. One file per reply, not one list, so sessions
+    that finish together can't overwrite each other's."""
+    folder = os.path.join(LAST_DIR, "history")
+    names = sorted(n[:-5] for n in os.listdir(folder) if n.endswith(".json"))
+    for name in names[:-HISTORY]:
+        for ext in (".json", ".mp3"):
+            try:
+                os.remove(os.path.join(folder, name + ext))
+            except OSError:  # no audio, another session got there first, or it is playing (Windows)
+                pass
 
 
 STOPPED = os.path.join(HOME, "tts-stopped-at")  # time of the last Stop; anything started before it is cancelled
@@ -747,13 +780,13 @@ def speak(text, cwd, started=None, link=None):
     if is_local(voice_id()) and len(text) > LOCAL_PART_CHARS:
         # A local voice takes about half the reply's length to make it: speak it in parts, the
         # first after one part's wait, the next made while one plays. Replay gets it whole.
-        save_last(text, cwd, None, link)
+        save_last(text, cwd, None, link, started)
         audio = play_parts(split_parts(text, LOCAL_PART_CHARS), cwd, link, started)
         if audio:
-            save_last(text, cwd, audio, link)
+            save_last(text, cwd, audio, link, started)
         return
     audio = voice_audio(text)  # fetched before the lock, so it overlaps another reply playing
-    save_last(text, cwd, audio, link)
+    save_last(text, cwd, audio, link, started)
     if not audio:
         return play(text, cwd, None, started, link)
     with temp_audio(audio) as path:
@@ -862,19 +895,22 @@ def read_aloud(text, cwd, title, link=None):
                lambda i: {"kind": "request", "title": title, "part": i + 1, "parts": len(parts)})
 
 
-def replay():
-    """Play the last reply again (the app's Replay button), in the voice chosen now."""
+def replay(name=None):
+    """Play the last reply again (the app's Replay button), or the one of that name in the history,
+    in the voice chosen now."""
     started = time.time()
     if muted():
         return
+    base = history_base(name) if name else os.path.join(LAST_DIR, "last")
+    mp3 = base + ".mp3"
     try:
-        last = json.load(open(os.path.join(LAST_DIR, "last.json"), encoding="utf-8"))
+        with open(base + ".json", encoding="utf-8") as f:
+            last = json.load(f)
     except (OSError, ValueError):
         return
-    if last.get("voice") != voice_id():
-        # The voice changed since: speak it again in the new voice, and keep that as the last reply.
-        save_last(last["text"], last["cwd"], voice_audio(last["text"]), last.get("link"))
-    mp3 = os.path.join(LAST_DIR, "last.mp3")
+    if last.get("voice") != voice_id() or not os.path.exists(mp3):
+        # The voice changed since, or it was stopped before its audio was whole: make it, and keep that.
+        save_entry(base, last, voice_audio(last["text"]))
     play(last["text"], last["cwd"], mp3 if os.path.exists(mp3) else None, started, last.get("link"))
 
 
@@ -946,8 +982,8 @@ def main():
         return play_file(sys.argv[2])
     if sys.argv[1:] == ["--preview"]:
         return preview()
-    if sys.argv[1:] == ["--replay"]:
-        return replay()
+    if sys.argv[1:2] == ["--replay"]:
+        return replay(*sys.argv[2:3])
     if sys.argv[1:] == ["--stop"]:
         return stop()
     if sys.argv[1:2] == ["--say-worker"]:
