@@ -120,7 +120,7 @@ pre { overflow-x: auto; }
 .designs { display: grid; grid-template-columns: 1fr 1fr; border-top: 2px solid var(--rule); }
 .designs figure { margin: 0; }
 .designs figure + figure { position: relative; box-shadow: -2px 0 0 var(--rule); }  /* a border would make this plate narrower, and shorter */
-.plate { aspect-ratio: 640 / 352; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 28px; overflow: hidden; }
+.plate { aspect-ratio: 912 / 628; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 28px; overflow: hidden; }
 .plate.mac { position: relative; }
 .plate video { display: block; width: 100%; height: 100%; object-fit: cover; }
 .plate.pc { background: var(--plane); padding: 16px; }
