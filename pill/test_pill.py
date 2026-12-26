@@ -131,11 +131,11 @@ class Pill(unittest.TestCase):
         self.click_on(older)
         self.assertEqual(ran, [("--replay", "001-1")])
 
-        self.click_on(self.text_item("By project"))
+        self.click_on("view-projects")
         self.click_on(self.text_item("blog"))
         with self.assertRaises(StopIteration):
             self.text_item("newer")
-        self.click_on(self.text_item("All"))
+        self.click_on("view-all")
         self.text_item("newer")
         self.press(-3)
         self.assertEqual(self.island.size[1], self.island.S(60))

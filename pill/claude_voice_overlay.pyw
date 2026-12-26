@@ -595,6 +595,22 @@ class Island:
         self.hits.append((x, cy - S(15), x1, cy + S(15), lambda e: self.toggle_history()))
         return x1 + S(6)
 
+    def view_button(self, x, y, by_project):
+        """One of the two ways to see the replies: lines for all of them, a split box for one project at a time."""
+        S, c = self.S, self.canvas
+        x1, y1, mx, my = x + S(30), y + S(26), x + S(15), y + S(13)
+        on = by_project == self.by_project
+        tag, color = "view-projects" if by_project else "view-all", FG if on else DIM
+        if on:
+            rounded(c, x, y, x1, y1, S(7), fill="#48484a", outline="#48484a")
+        if by_project:
+            c.create_rectangle(mx - S(7), my - S(6), mx + S(7), my + S(6), outline=color, width=S(1.6), tags=tag)
+            c.create_line(mx - S(2), my - S(6), mx - S(2), my + S(6), fill=color, width=S(1.6), tags=tag)
+        else:
+            for dy in (-S(5), 0, S(5)):
+                c.create_line(mx - S(6), my + dy, mx + S(6), my + dy, fill=color, width=S(1.6), tags=tag)
+        self.hits.append((x, y, x1, y1, lambda e: self.show_by_project(by_project)))
+
     def fit(self, text, width, size, lines=1, weight="normal"):
         """The text wrapped to `width` in at most `lines` lines, with … where it was cut."""
         font = self.fonts.setdefault((size, weight), tkfont.Font(root=self.root, family=FONT, size=size, weight=weight))
@@ -623,13 +639,9 @@ class Island:
         S, c, top = self.S, self.canvas, self.S(60)
         px, py = self.pointer if self.hover else (-1, -1)
         c.create_line(S(1), top, W - S(1), top, fill="#3a3a3c")
-        x = W / 2 - S(94)
-        for label, on in (("All", False), ("By project", True)):
-            fill = "#636366" if on == self.by_project else BTN
-            rounded(c, x, top + S(8), x + S(92), top + S(30), S(8), fill=fill, outline=fill)
-            c.create_text(x + S(46), top + S(19), text=label, fill=FG, font=(FONT, 9))
-            self.hits.append((x, top + S(8), x + S(92), top + S(30), lambda e, on=on: self.show_by_project(on)))
-            x += S(96)
+        c.create_text(S(16), top + S(19), anchor="w", text="Earlier replies", fill=FG, font=(FONT, 9, "bold"))
+        self.view_button(W - S(74), top + S(6), False)
+        self.view_button(W - S(42), top + S(6), True)
         y0, left = top + S(38), S(8)
         if not shown:
             c.create_text(W / 2, y0 + S(60), text="No replies yet", fill=DIM, font=(FONT, 10))

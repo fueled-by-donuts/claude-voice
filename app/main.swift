@@ -629,15 +629,14 @@ struct HistoryPanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("Show", selection: $byProject) {
-                Text("All").tag(false)
-                Text("By project").tag(true)
+            HStack(spacing: 2) {
+                Text("Earlier replies").font(.system(size: 12, weight: .semibold))
+                Spacer(minLength: 0)
+                view("list.bullet", "All replies", false)
+                view("sidebar.left", "By project", true)
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .controlSize(.small)
-            .frame(width: 180)
-            .padding(.vertical, 9)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
             if byProject {
                 let names = projects
                 let current = names.contains { $0.name == picked } ? picked : names.first?.name
@@ -659,6 +658,23 @@ struct HistoryPanel: View {
             }
         }
         .overlay(alignment: .top) { if line { Rectangle().fill(.primary.opacity(0.1)).frame(height: 1) } }
+    }
+
+    /// One of the two ways to see the replies.
+    private func view(_ symbol: String, _ help: String, _ value: Bool) -> some View {
+        let on = byProject == value
+        return Button { byProject = value } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(on ? .primary : .secondary)
+                .frame(width: 30, height: 26)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(.primary.opacity(on ? 0.17 : 0)))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel(help)
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 
     private func list<Rows: View>(@ViewBuilder _ rows: () -> Rows) -> some View {
