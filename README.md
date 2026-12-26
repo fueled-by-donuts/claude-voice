@@ -2,7 +2,7 @@
 
 Hear Claude Code's replies out loud, and see which session is talking. macOS, Windows and Linux.
 
-![The notch island: a reply from a project called acme-shop opens it with voice bars; a click opens the controls; the voice menu lists the voices with Kate checked; right-clicking the badge shows the Voice animation menu with Bars checked and Swirl as the other choice; a read-aloud titled "Bedtime story" plays, marked "Requested by acme-shop"; a reply that arrives while muted shows a red muted icon and shakes.](docs/demo.avif)
+![The notch island: a reply from a project called acme-shop opens it with voice bars; the volume button opens a slider, dragged down and back up; the voice menu lists the voices with Kate checked; right-clicking the badge shows the Voice animation menu with Bars checked and Swirl as the other choice; a read-aloud titled "Bedtime story" plays, marked "Requested by acme-shop"; the mute button stops it and turns red; a reply that arrives while muted shows a red muted icon and shakes.](docs/demo.avif)
 
 - **Spoken replies:** each final reply is read aloud with ElevenLabs, or the system's offline voice without a key. Code blocks and tables are skipped, links and paths shortened, and long replies are cut at 600 characters.
 - **Island or pill:** on a MacBook the island grows out of the notch. Elsewhere a small pill sits at the top of the screen. Both have Stop, Replay, a voice picker, and buttons for volume and Mute.
