@@ -416,6 +416,86 @@ class DesktopLink(Base):
         self.assertEqual(spawned[0][-1], "claude://code/continue?session=local_ddd-444")
 
 
+class FinalReplyOnly(Base):
+    """A Stop hook can send Claude back to work. The reply before that is not the final one, so it is not spoken."""
+
+    def setUp(self):
+        super().setUp()
+        hook.player_cmd = lambda path: [sys.executable, "-c", "pass"]
+        for name in ("FINAL_WAIT", "spawn_detached"):
+            self.addCleanup(setattr, hook, name, getattr(hook, name))
+        self.transcript = os.path.join(self.dir, "session.jsonl")
+        self.record(self.stop(hookErrors=["Run the tests."]))  # an earlier stop in the session, sent back
+
+    def stop(self, **fields):
+        """The line Claude Code writes when all Stop hooks are done."""
+        return {"type": "system", "subtype": "stop_hook_summary", "hookErrors": [], "failedHookErrorIndexes": [],
+                "hookAdditionalContext": [], "preventedContinuation": False, **fields}
+
+    def record(self, *entries):
+        with open(self.transcript, "a", encoding="utf-8") as f:
+            f.write("".join(json.dumps(e) + "\n" for e in entries))
+
+    def run_main(self, argv, stdin):
+        old_stdin, old_argv = sys.stdin, sys.argv
+        try:
+            sys.stdin, sys.argv = io.StringIO(stdin), ["speak-reply.py", *argv]
+            hook.main()
+        finally:
+            sys.stdin, sys.argv = old_stdin, old_argv
+
+    def spoken(self, *entries):
+        """What is spoken when Claude Code adds these entries after the hook ran."""
+        size = os.path.getsize(self.transcript)
+        self.record(*entries)
+        self.fetches.clear()
+        self.run_main(["--worker", "/p", "", self.transcript, str(size)], "The page is live.")
+        return [text for _, text in self.fetches]
+
+    def test_a_reply_that_is_sent_back_is_not_spoken(self):
+        for fields in ({"hookErrors": ["Run the tests."]}, {"hookAdditionalContext": ["Run the tests."]},
+                       {"hookErrors": ["sh: lint: command not found", "Run the tests."], "failedHookErrorIndexes": [0]}):
+            with self.subTest(fields):
+                self.assertEqual(self.spoken(self.stop(**fields)), [])
+
+    def test_the_final_reply_is_spoken(self):
+        for fields in ({},
+                       {"hookErrors": ["sh: lint: command not found"], "failedHookErrorIndexes": [0]},  # a hook crashed
+                       {"hookErrors": ["Run the tests."], "preventedContinuation": True}):  # another hook ended the turn
+            with self.subTest(fields):
+                self.assertEqual(self.spoken({"type": "assistant", "text": "stop_hook_summary"}, self.stop(**fields)),
+                                 ["The page is live."])
+
+    def test_it_is_spoken_as_soon_as_the_stop_is_recorded(self):
+        hook.FINAL_WAIT, started = 30, time.time()
+        line = json.dumps(self.stop()) + "\n"
+
+        def write_in_two_halves():
+            for half in (line[:40], line[40:]):
+                time.sleep(0.2)
+                with open(self.transcript, "a", encoding="utf-8") as f:
+                    f.write(half)
+        threading.Thread(target=write_in_two_halves).start()
+        self.assertEqual(self.spoken(), ["The page is live."])
+        self.assertLess(time.time() - started, 10)
+
+    def test_without_a_record_it_is_spoken_after_the_wait(self):
+        hook.FINAL_WAIT = 0.2
+        self.assertEqual(self.spoken(), ["The page is live."])
+
+    def test_the_hook_tells_its_worker_where_to_look(self):
+        spawned = []
+
+        class Worker:
+            class stdin:
+                write = staticmethod(lambda b: None)
+                close = staticmethod(lambda: None)
+        hook.spawn_detached = lambda args: spawned.append(args) or Worker
+        size = os.path.getsize(self.transcript)
+        self.run_main([], json.dumps({"last_assistant_message": "Hi.", "cwd": "/p", "transcript_path": self.transcript}))
+        self.assertEqual(spawned[0][-2:], [self.transcript, str(size)])
+
+
 class ReadAloud(Base):
     """speak-reply.py --say: an agent sends any text (a story, a doc) to be read in full."""
 
