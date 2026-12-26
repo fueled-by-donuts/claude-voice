@@ -212,7 +212,7 @@ class History(Base):
 
     def test_the_last_20_replies_are_kept_with_their_audio(self):
         for i in range(23):
-            hook.save_last(f"reply {i}", "/p/acme-shop", b"audio", "")
+            hook.save_last(f"reply {i}", "/p/acme-shop", b"audio", "", 1000 + i)  # Windows clocks repeat within 16 ms
         names = self.names()
         self.assertEqual([self.entry(n)["text"] for n in names], [f"reply {i}" for i in range(3, 23)])
         self.assertEqual(self.entry(names[0])["project"], "acme-shop")
@@ -220,8 +220,8 @@ class History(Base):
                          sorted(n + ext for n in names for ext in (".json", ".mp3")))
 
     def test_an_older_reply_plays_again_without_fetching_and_stays_in_its_place(self):
-        hook.speak("first", "/p")
-        hook.speak("second", "/p")
+        hook.speak("first", "/p", 1000)
+        hook.speak("second", "/p", 1001)
         self.fetches.clear()
         opened = []
         hook.player_cmd = lambda path: opened.append(open(path, "rb").read()) or [sys.executable, "-c", ""]
