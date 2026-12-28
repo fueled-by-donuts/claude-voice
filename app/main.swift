@@ -985,7 +985,9 @@ struct NotchView: View {
                     }
                 }
                 .padding(.horizontal, 10)
-                .frame(height: notch.geo.height)
+                // Its own width: the hidden controls below are wider than the closed island and
+                // would push the badge and the bars out past its edges.
+                .frame(width: body.width, height: notch.geo.height)
                 .opacity(open || !peek ? 0 : 1)
                 .environment(\.animateVoice, !open && peek)
 
