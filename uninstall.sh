@@ -4,6 +4,8 @@ set -uo pipefail
 claude=${CLAUDE_DIR:-$HOME/.claude}
 bundle=${BUNDLE_ID:-com.fueledbydonuts.claude-voice}
 launchctl bootout gui/$(id -u)/$bundle 2>/dev/null
+launchctl bootout gui/$(id -u)/com.fueledbydonuts.claude-voice.local-voice 2>/dev/null
+rm -f "$claude/tts-local.plist"
 rm -f ~/Library/LaunchAgents/$bundle.plist
 rm -rf ~/Applications/"Claude Voice.app"
 for f in speak-reply.py test_speak_reply.py tts-voices.json; do
