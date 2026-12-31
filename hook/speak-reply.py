@@ -55,6 +55,7 @@ VOICE_FILE = os.path.join(HOME, "tts-voice")    # written by the Claude Voice me
 VOLUME_FILE = os.path.join(HOME, "tts-volume")  # percent, 5 to 100, written by the app's volume slider
 LOCAL_CONFIG = os.path.join(HOME, "tts-local.json")  # local voices: the Python and port of the voice server
 LOCAL_SERVER = os.path.join(os.path.dirname(os.path.realpath(__file__)), "local-voice-server.py")
+MAX_WAIT = 60  # seconds a reply may wait for its turn; after that it is only kept in the history
 LOCAL_PART_CHARS = 300  # a local voice speaks a long reply in parts this size, the next made while one plays
 
 
@@ -262,6 +263,39 @@ def local_url(cfg, path):
     return f"http://127.0.0.1:{int(cfg.get('port', 47621))}{path}"
 
 
+LOCAL_LABEL = "com.fueledbydonuts.claude-voice.local-voice"
+
+
+def launchd_start(cmd, log_path):
+    """Run cmd as an interactive launchd job, or return False where that can't be done. A process
+    started from a hook shares the CPU equally with every build on the Mac: at load 500 the same
+    sentence took 14 to 29 s that way and 4 to 8 s as an interactive job. The plist is not in
+    LaunchAgents, so nothing starts at login."""
+    if sys.platform != "darwin":
+        return False
+    import plistlib
+    plist, domain = os.path.join(HOME, "tts-local.plist"), f"gui/{os.getuid()}"
+    job = plistlib.dumps({"Label": LOCAL_LABEL, "ProgramArguments": cmd, "ProcessType": "Interactive",
+                          "StandardOutPath": log_path, "StandardErrorPath": log_path})
+
+    def launchctl(*args):
+        return subprocess.run(["/bin/launchctl", *args], capture_output=True, timeout=30).returncode == 0
+    try:
+        try:
+            with open(plist, "rb") as f:
+                same = f.read() == job
+        except OSError:
+            same = False
+        if not same:  # the Python or the config moved: forget the job launchd has loaded
+            launchctl("bootout", f"{domain}/{LOCAL_LABEL}")
+            with open(plist, "wb") as f:
+                f.write(job)
+        launchctl("bootstrap", domain, plist)  # fails if it is loaded already, which is fine
+        return launchctl("kickstart", f"{domain}/{LOCAL_LABEL}")  # leaves a running one alone
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def start_local_server(cfg, wait=90):
     """Start the voice server if it isn't answering, and wait until it is (loading takes seconds).
     True once it answers. Two hooks starting it at once is harmless: the second can't take the port."""
@@ -278,9 +312,10 @@ def start_local_server(cfg, wait=90):
     python = os.path.expanduser(cfg.get("python", ""))
     if not os.path.exists(python):
         return False
-    with open(os.path.join(HOME, "tts-local.log"), "ab") as log:
-        subprocess.Popen([python, LOCAL_SERVER, LOCAL_CONFIG], stdin=subprocess.DEVNULL, stdout=log,
-                         stderr=log, start_new_session=True)
+    cmd, log_path = [python, LOCAL_SERVER, LOCAL_CONFIG], os.path.join(HOME, "tts-local.log")
+    if not launchd_start(cmd, log_path):
+        with open(log_path, "ab") as log:
+            subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
     end = time.time() + wait
     while time.time() < end:
         time.sleep(0.5)
@@ -754,7 +789,7 @@ def play_clip(path, cwd, link=None, extra=None):
 
 
 def play(text, cwd, audio_path, started, link=None):
-    """Play one reply under the lock, so parallel sessions take turns.
+    """Play a replay under the lock, so it takes turns with replies.
     Skipped if muted, or if Stop was pressed after `started` (while it was fetched or queued)."""
     with open(LOCK, "a") as lock:
         lock_exclusive(lock)
@@ -777,20 +812,10 @@ def speak(text, cwd, started=None, link=None):
         return
     if link is None:
         link = origin_link() or ""  # once here, not in each of the writes below
-    if is_local(voice_id()) and len(text) > LOCAL_PART_CHARS:
-        # A local voice takes about half the reply's length to make it: speak it in parts, the
-        # first after one part's wait, the next made while one plays. Replay gets it whole.
-        save_last(text, cwd, None, link, started)
-        audio = play_parts(split_parts(text, LOCAL_PART_CHARS), cwd, link, started)
-        if audio:
-            save_last(text, cwd, audio, link, started)
-        return
-    audio = voice_audio(text)  # fetched before the lock, so it overlaps another reply playing
-    save_last(text, cwd, audio, link, started)
-    if not audio:
-        return play(text, cwd, None, started, link)
-    with temp_audio(audio) as path:
-        play(text, cwd, path, started, link)
+    save_last(text, cwd, None, link, started)  # before the wait, so a skipped reply is in the history too
+    parts = split_parts(text, LOCAL_PART_CHARS) if is_local(voice_id()) else [text]
+    play_parts(parts, cwd, link, started, wait=MAX_WAIT,
+               whole=lambda audio: save_last(text, cwd, audio, link, started))
 
 
 FINAL_WAIT = 10  # seconds to wait for Claude Code to record how the stop ended; other hooks may take that long
@@ -849,31 +874,41 @@ def split_parts(text, size=PART_CHARS):
     return parts + ([text] if text else [])
 
 
-def play_parts(parts, cwd, link, started, extra=None):
+def play_parts(parts, cwd, link, started, extra=None, wait=None, whole=None):
     """Play parts in order under the lock (other sessions' replies wait), making the next part
     while the current one plays. Stop cancels the rest. `extra(i)` marks a read-aloud request.
-    Returns all the audio joined if every part had some and none was cancelled, else None."""
+    Nothing is made before the lock is held: a queued reply may be stopped or skipped, and making
+    it anyway spends credits and keeps the local voice from the reply whose turn it is.
+    `wait`: skip it all if its turn comes more than this many seconds after `started`.
+    `whole(audio)` gets all the audio joined, once every part has some, before the last one plays."""
     import threading
-    fetched, played = {}, []
+    fetched, made = {}, []
 
     def fetch(i):
         fetched[i] = None if muted() else voice_audio(parts[i])
 
+    def cancelled():
+        return muted() or stopped_since(started)
+
     with open(LOCK, "a") as lock:
         lock_exclusive(lock)
+        if cancelled() or (wait is not None and time.time() - started > wait):
+            return
         try:
             nxt = threading.Thread(target=fetch, args=(0,), daemon=True)
             nxt.start()
             for i, part in enumerate(parts):
                 nxt.join()
-                if os.path.exists(MUTE) or stopped_since(started):
-                    return None
+                audio = fetched.pop(i)
+                made.append(audio)
+                if whole and len(made) == len(parts) and all(made):
+                    whole(b"".join(made))  # even if stopped by now: Replay needn't make it again
+                if cancelled():
+                    return
                 if i + 1 < len(parts):
                     nxt = threading.Thread(target=fetch, args=(i + 1,), daemon=True)
                     nxt.start()
                 more = extra(i) if extra else None
-                audio = fetched.pop(i)
-                played.append(audio)
                 if not audio:
                     mark_origin(cwd, True, link=link, extra=more)
                     run_player(say_cmd(), part)
@@ -882,10 +917,9 @@ def play_parts(parts, cwd, link, started, extra=None):
                         play_clip(path, cwd, link, more)
                 # Checked here too, so a Stop doesn't wait for the next part to be made.
                 if stopped_since(started):
-                    return None
+                    return
         finally:
             mark_origin(cwd, False, link=link)
-    return b"".join(played) if all(played) else None
 
 
 def read_aloud(text, cwd, title, link=None):

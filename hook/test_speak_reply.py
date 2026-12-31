@@ -148,6 +148,66 @@ class StopButton(Base):
         hook.stop()
 
 
+class Queue(Base):
+    """Replies from parallel sessions take turns. One that waited too long is not read out late."""
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(setattr, hook, "MAX_WAIT", hook.MAX_WAIT)
+
+    def queue_behind_a_playing_reply(self):
+        first = self.start(hook.speak, "first", "/p")
+        self.assertTrue(self.wait_until(self.playing))
+        second = self.start(hook.speak, "second", "/p")
+        time.sleep(0.3)
+        return first, second
+
+    def end_playing_reply(self):
+        for pid in os.listdir(hook.PLAYERS):
+            os.kill(int(pid), 15)
+
+    def test_a_reply_that_waited_too_long_is_skipped_but_kept_in_the_history(self):
+        hook.MAX_WAIT = 0.1
+        first, second = self.queue_behind_a_playing_reply()
+        self.end_playing_reply()
+        first.join(2)
+        second.join(2)
+        self.assertFalse(second.is_alive())
+        self.assertEqual(len(self.played), 1, "a stale reply was read out")
+        self.assertEqual([t for _, t in self.fetches], ["first"], "made audio nobody hears")
+        folder = os.path.join(hook.LAST_DIR, "history")
+        texts = [json.load(open(os.path.join(folder, n)))["text"] for n in os.listdir(folder) if n.endswith(".json")]
+        self.assertEqual(sorted(texts), ["first", "second"])
+
+    def test_a_reply_that_waited_a_little_still_plays(self):
+        first, second = self.queue_behind_a_playing_reply()
+        self.end_playing_reply()
+        self.assertTrue(self.wait_until(lambda: len(self.played) == 2))
+        hook.stop()
+        first.join(1)
+        second.join(1)
+
+    def test_a_queued_reply_makes_no_audio_and_none_after_stop(self):
+        first, second = self.queue_behind_a_playing_reply()
+        self.assertEqual([t for _, t in self.fetches], ["first"])
+        hook.stop()
+        first.join(1)
+        second.join(1)
+        self.assertEqual([t for _, t in self.fetches], ["first"])
+
+    def test_a_read_aloud_waits_as_long_as_it_takes(self):
+        hook.MAX_WAIT = 0.1
+        first = self.start(hook.speak, "first", "/p")
+        self.assertTrue(self.wait_until(self.playing))
+        story = self.start(hook.read_aloud, "Once upon a time.", "/p", "Story")
+        time.sleep(0.3)
+        self.end_playing_reply()
+        self.assertTrue(self.wait_until(lambda: len(self.played) == 2), "a story you asked for was skipped")
+        hook.stop()
+        first.join(1)
+        story.join(1)
+
+
 class MuteButton(Base):
     def test_muted_replies_do_not_play(self):
         open(hook.MUTE, "w").close()
@@ -220,8 +280,9 @@ class History(Base):
                          sorted(n + ext for n in names for ext in (".json", ".mp3")))
 
     def test_an_older_reply_plays_again_without_fetching_and_stays_in_its_place(self):
-        hook.speak("first", "/p", 1000)
-        hook.speak("second", "/p", 1001)
+        now = time.time()
+        hook.speak("first", "/p", now - 1)
+        hook.speak("second", "/p", now)
         self.fetches.clear()
         opened = []
         hook.player_cmd = lambda path: opened.append(open(path, "rb").read()) or [sys.executable, "-c", ""]

@@ -92,10 +92,12 @@ On an M2 Max a 1.7B model makes speech in about 0.4 times its length. If the ser
 | Volume (Claude Voice only, 5 to 100) | Volume button, or `echo 60 > ~/.claude/tts-volume` |
 | Stop (and cancel queued replies) | Stop button, or `speak-reply.py --stop` |
 | Play the last reply again | Replay button, or `speak-reply.py --replay` |
-| Play an earlier reply, or open its session | Clock button: the last 20 spoken replies, all together or by project, kept in `~/.claude/tts-cache/history` |
+| Play an earlier reply, or open its session | Clock button: the last 20 replies, all together or by project, kept in `~/.claude/tts-cache/history` |
 | Hear the chosen voice | Pick it in the voice menu, or `speak-reply.py --preview` |
 
 To change the voice list, copy `hook/tts-voices.json` to `~/.claude/tts-voices.json`, edit it, and run the installer again.
+
+When several sessions finish at once, their replies take turns. One that has waited over a minute is not read out; it is in the earlier replies, behind the clock button.
 
 Replies play where Claude Code runs. Mute it while you work from another device.
 
